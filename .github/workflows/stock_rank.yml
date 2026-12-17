@@ -1,0 +1,147 @@
+name: Daily Strong HK Stock Screener
+
+on:
+  workflow_dispatch:
+    inputs:
+      session_label:
+        description: '報告時段標籤（預設「手動測試」；選「自動判斷」會依當前香港時間自動推斷）'
+        required: false
+        type: choice
+        default: '手動測試'
+        options:
+          - '手動測試'
+          - '自動判斷'
+          - '港股開市'
+          - '早市午休前'
+          - '港股午後'
+          - '收市定稿'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: hk-stock-rs-bot
+  cancel-in-progress: false
+
+jobs:
+  run-stock-screener:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Resolve Session & HK Intraday Status
+        id: session
+        env:
+          INPUT_LABEL: ${{ inputs.session_label }}
+        run: |
+          python3 - << 'EOF'
+          import os
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+
+          input_label = os.environ.get("INPUT_LABEL", "").strip()
+          hkt_now = datetime.now(ZoneInfo("Asia/Hong_Kong"))
+
+          hkt_min = hkt_now.hour * 60 + hkt_now.minute
+          # 港股交易日 09:30–16:00（含 12:00–13:00 午休）皆視為盤中，不寫入正式收市歷史檔
+          is_intraday = hkt_now.weekday() < 5 and (9 * 60 + 30) <= hkt_min < (16 * 60)
+
+          def auto_detect_label(hkt_dt):
+              if hkt_dt.weekday() < 5:
+                  hkt_mins = hkt_dt.hour * 60 + hkt_dt.minute
+                  targets = [
+                      (9 * 60 + 40, "港股開市"),
+                      (11 * 60 + 40, "早市午休前"),
+                      (13 * 60 + 40, "港股午後"),
+                      (16 * 60 + 40, "收市定稿"),
+                  ]
+                  for target_mins, label in targets:
+                      if abs(hkt_mins - target_mins) <= 10:
+                          return label
+              return "手動測試"
+
+          if not input_label or input_label == "自動判斷":
+              session_label = auto_detect_label(hkt_now)
+          else:
+              session_label = input_label
+
+          print(
+              f"HKT: {hkt_now.strftime('%Y-%m-%d %H:%M %Z')} | "
+              f"Session: {session_label} | is_intraday={is_intraday}"
+          )
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"session_label={session_label}\n")
+              f.write(f"is_intraday={'true' if is_intraday else 'false'}\n")
+          EOF
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run HK Stock Screener
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_WEBHOOK_URL_2: ${{ secrets.DISCORD_WEBHOOK_URL_2 }}
+          DISCORD_WEBHOOK_URLS: ${{ secrets.DISCORD_WEBHOOK_URLS }}
+          IS_INTRADAY_RUN: ${{ steps.session.outputs.is_intraday }}
+          SESSION_LABEL: ${{ steps.session.outputs.session_label }}
+        run: python main.py
+
+      - name: Commit and Push stock_history.json
+        if: steps.session.outputs.is_intraday != 'true'
+        run: |
+          git config --local user.name "github-actions[bot]"
+          git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -f stock_history.json ]; then
+            git add stock_history.json
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: update HK stock ranking history [skip ci]"
+              for i in 1 2 3; do
+                if ! git pull --rebase origin "${GITHUB_REF_NAME}"; then
+                  git checkout --theirs stock_history.json 2>/dev/null || true
+                  git add stock_history.json
+                  GIT_EDITOR=true git rebase --continue || { git rebase --abort; sleep 3; continue; }
+                fi
+                if git push origin "HEAD:${GITHUB_REF_NAME}"; then
+                  exit 0
+                fi
+                sleep 3
+              done
+              exit 1
+            fi
+          fi
+
+      - name: Notify Discord on Failure
+        if: failure()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_WEBHOOK_URL_2: ${{ secrets.DISCORD_WEBHOOK_URL_2 }}
+          DISCORD_WEBHOOK_URLS: ${{ secrets.DISCORD_WEBHOOK_URLS }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - << 'EOF'
+          import json, os, re, urllib.request
+
+          urls = []
+          for k in sorted(k for k in os.environ if k.startswith("DISCORD_WEBHOOK_URL")):
+              for u in re.split(r"[\s,;]+", os.environ.get(k, "").strip()):
+                  if u and u not in urls:
+                      urls.append(u)
+
+          payload = json.dumps({"content": f"🚨 **HK-Stock-RS-Bot 執行失敗**\n請查看日誌：{os.environ.get('RUN_URL', '')}"}).encode("utf-8")
+          for u in urls:
+              try:
+                  req = urllib.request.Request(u, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+                  urllib.request.urlopen(req, timeout=15)
+              except Exception as e:
+                  print(f"Notify failed: {e}")
+          EOF

@@ -84,18 +84,39 @@ async function notifyDiscordError(env, message) {
   );
 }
 
-async function dispatchGitHubWorkflow(env, sessionLabel) {
-  const owner = env.GITHUB_OWNER || "JamesssssW";
-  const repo = env.GITHUB_REPO || "HK-Stock-RS-Bot";
-  const workflow = env.GITHUB_WORKFLOW || "stock_rank.yml";
-  const ref = env.GITHUB_REF || "main";
-  const token = (env.GITHUB_TOKEN || "").trim();
+export function buildDispatchTargets(env, sessionLabel) {
+  const targets = [
+    {
+      label: "HK-Stock-RS-Bot",
+      owner: env.GITHUB_OWNER || "JamesssssW",
+      repo: env.GITHUB_REPO || "HK-Stock-RS-Bot",
+      workflow: env.GITHUB_WORKFLOW || "stock_rank.yml",
+      ref: env.GITHUB_REF || "main",
+      inputs: {
+        session_label: sessionLabel,
+      },
+    },
+  ];
 
-  if (!token) {
-    throw new Error("Missing GITHUB_TOKEN secret in Cloudflare Worker.");
+  // 收市定稿（HKT 16:40）同時觸發 HK-EMA-Cross-Scan 的日線掃描（傳 force_send="false" 保留假期防重複機制）
+  if (sessionLabel === "收市定稿") {
+    targets.push({
+      label: "HK-EMA-Cross-Scan (1D)",
+      owner: env.EMA_CROSS_OWNER || env.GITHUB_OWNER || "JamesssssW",
+      repo: env.EMA_CROSS_REPO || "HK-EMA-Cross-Scan",
+      workflow: env.EMA_CROSS_WORKFLOW || "ema_alert_1d.yml",
+      ref: env.EMA_CROSS_REF || "main",
+      inputs: {
+        force_send: "false",
+      },
+    });
   }
 
-  const url = `https://api.github.com/repos/${owner}/${repo}/actions/workflows/${workflow}/dispatches`;
+  return targets;
+}
+
+async function dispatchGitHubWorkflow(token, target) {
+  const url = `https://api.github.com/repos/${target.owner}/${target.repo}/actions/workflows/${target.workflow}/dispatches`;
   const resp = await fetch(url, {
     method: "POST",
     headers: {
@@ -106,10 +127,8 @@ async function dispatchGitHubWorkflow(env, sessionLabel) {
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      ref,
-      inputs: {
-        session_label: sessionLabel,
-      },
+      ref: target.ref,
+      inputs: target.inputs,
     }),
   });
 
@@ -139,21 +158,51 @@ export default {
       return;
     }
 
-    console.log(`Dispatching workflow for "${sessionLabel}" (cron="${controller.cron}") at ${now.toISOString()}`);
-
-    try {
-      await dispatchGitHubWorkflow(env, sessionLabel);
-      console.log(`Successfully dispatched GitHub workflow for "${sessionLabel}".`);
-    } catch (err) {
-      console.error("Workflow dispatch failed:", err);
+    const token = (env.GITHUB_TOKEN || "").trim();
+    if (!token) {
+      const err = new Error("Missing GITHUB_TOKEN secret in Cloudflare Worker.");
       const alertText = [
         "🚨 **HK-Stock-RS-Bot 外部排程觸發失敗**",
         `時段：\`${sessionLabel}\`（Cron：\`${controller.cron}\`）`,
         `錯誤：\`${err.message}\``,
-        "請檢查 Cloudflare Worker 的 `GITHUB_TOKEN` 權限或有效期。",
+        "請檢查 Cloudflare Worker 的 `GITHUB_TOKEN` 設定。",
       ].join("\n");
       await notifyDiscordError(env, alertText);
       throw err;
+    }
+
+    const targets = buildDispatchTargets(env, sessionLabel);
+    console.log(
+      `Dispatching ${targets.length} workflow(s) for "${sessionLabel}" (cron="${controller.cron}") at ${now.toISOString()}`
+    );
+
+    const results = await Promise.allSettled(
+      targets.map(async (target) => {
+        await dispatchGitHubWorkflow(token, target);
+        console.log(`Successfully dispatched ${target.owner}/${target.repo}/${target.workflow} for "${sessionLabel}".`);
+        return target;
+      })
+    );
+
+    const failures = [];
+    results.forEach((res, idx) => {
+      if (res.status === "rejected") {
+        const target = targets[idx];
+        const reason = res.reason instanceof Error ? res.reason.message : String(res.reason);
+        console.error(`Workflow dispatch failed for ${target.owner}/${target.repo}/${target.workflow}:`, res.reason);
+        failures.push(`- \`${target.owner}/${target.repo}\` (\`${target.workflow}\`): \`${reason}\``);
+      }
+    });
+
+    if (failures.length > 0) {
+      const alertText = [
+        "🚨 **hk-stock-rs-scheduler 外部排程觸發失敗**",
+        `時段：\`${sessionLabel}\`（Cron：\`${controller.cron}\`）`,
+        ...failures,
+        "請檢查 Cloudflare Worker 的 `GITHUB_TOKEN` 是否已授權上述 Repo 的 `Actions: Read and write` 權限。",
+      ].join("\n");
+      await notifyDiscordError(env, alertText);
+      throw new Error(`Failed to dispatch ${failures.length}/${targets.length} workflow(s).`);
     }
   },
 };

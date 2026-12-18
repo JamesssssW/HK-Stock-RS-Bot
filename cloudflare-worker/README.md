@@ -8,16 +8,16 @@
     - `01:40 UTC`：澳門／香港時間 **09:40（港股開市）**
     - `03:40 UTC`：澳門／香港時間 **11:40（早市午休前）**
     - `05:40 UTC`：澳門／香港時間 **13:40（港股午後）**
-    - `08:40 UTC`：澳門／香港時間 **16:40（收市定稿）**
-- **失敗告警**：若呼叫 GitHub API 失敗（例如 Token 過期），會立即透過 `DISCORD_WEBHOOK_URL`（及 `_2` / `_URLS`）發送告警。
+    - `08:40 UTC`：澳門／香港時間 **16:40（收市定稿）** — 同時觸發 `HK-Stock-RS-Bot/stock_rank.yml` 與 `HK-EMA-Cross-Scan/ema_alert_1d.yml`
+- **失敗告警**：若呼叫 GitHub API 失敗（例如 Token 過期或缺少某個 Repo 權限），會立即透過 `DISCORD_WEBHOOK_URL`（及 `_2` / `_URLS`）發送告警，且兩個 Repo 彼此獨立觸發、互不阻塞。
 
 ---
 
 ## 第一步：設定 GitHub Fine-grained Token
 1. 前往 GitHub：**Settings → Developer settings → Personal access tokens → Fine-grained tokens**。
 2. 你可以選擇以下其中一種方式：
-   - **共用現有 Token（最方便）**：編輯原本給 `US-Stock-RS-Bot` 或 `Sector-RS_Bot` 用的 Token，在 **Repository access** 勾選加入 `JamesssssW/HK-Stock-RS-Bot`（保留 **Actions: Read and write** 權限）。
-   - **建立新 Token**：Generate new token → **Only select repositories** 選 `JamesssssW/HK-Stock-RS-Bot` → **Repository permissions** 將 **Actions** 設為 **Read and write**。
+   - **共用現有 Token（最方便）**：編輯原本給 Cloudflare 用的 Token，在 **Repository access** 同時勾選 `JamesssssW/HK-Stock-RS-Bot` 與 `JamesssssW/HK-EMA-Cross-Scan`（保留 **Actions: Read and write** 權限）。
+   - **建立新 Token**：Generate new token → **Only select repositories** 同時勾選 `JamesssssW/HK-Stock-RS-Bot` 與 `JamesssssW/HK-EMA-Cross-Scan` → **Repository permissions** 將 **Actions** 設為 **Read and write**。
 3. 複製 Token（`github_pat_...`）。
 
 ---

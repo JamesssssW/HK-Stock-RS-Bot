@@ -24,6 +24,9 @@ HK_BRIEF_WORKFLOW_PREMARKET = "hk_premarket.yml"
 HK_BRIEF_WORKFLOW_AFTERMARKET = "hk_aftermarket.yml"
 HK_BRIEF_REF = "main"
 HK_BRIEF_INCLUDE_SOURCES = "true"
+HKEX_DISCLOSURE_REPO = "hkex-disclosure-bot"
+HKEX_DISCLOSURE_WORKFLOW = "daily_hkex_digest.yml"
+HKEX_DISCLOSURE_REF = "main"
 
 # 港股統一排程 Worker（僅使用 1 個 Cron Trigger；搭配 us-market-scheduler 合計 2 / 5）
 # 港股全年固定 Asia/Hong_Kong (UTC+8)，無冬夏令切換：
@@ -33,14 +36,15 @@ HK_BRIEF_INCLUDE_SOURCES = "true"
 # - 週一至五 05:40 UTC = HKT 13:40 → HK-Stock-RS-Bot / stock_rank.yml（港股午後）
 # - 週一至五 08:20 UTC = HKT 16:20 → hk-market-brief-bot / hk_aftermarket.yml（港股盤後速報）
 # - 週一至五 08:40 UTC = HKT 16:40 → HK-Stock-RS-Bot / stock_rank.yml（收市定稿）+ HK-EMA-Cross-Scan / ema_alert_1d.yml
+# - 週一至六 13:05 UTC = HKT 21:05 → hkex-disclosure-bot / daily_hkex_digest.yml（港交所披露易每日重點公告）
 # - 週六     02:30 UTC = HKT 10:30 → HK-EMA-Cross-Scan / weekly_backtest.yml（港股週末回測）
 # 注意：Cloudflare Cron 星期語法為 1=SUN..7=SAT，使用 mon-sat 最明確無歧義
 [triggers]
 crons = [
-  "5,20,30,40 1,2,3,5,8 * * mon-sat",
+  "5,20,30,40 1,2,3,5,8,13 * * mon-sat",
 ]
 
 # 請透過 Cloudflare Dashboard 或 `wrangler secret put` 設定以下機密變數：
-# - GITHUB_TOKEN          (必填) Fine-grained PAT，需包含 HK-Stock-RS-Bot、HK-EMA-Cross-Scan、hk-market-brief-bot 的 Actions: Read and write
+# - GITHUB_TOKEN          (必填) Fine-grained PAT，需包含 HK-Stock-RS-Bot、HK-EMA-Cross-Scan、hk-market-brief-bot、hkex-disclosure-bot 的 Actions: Read and write
 # - DISCORD_WEBHOOK_URL   (選填) 呼叫 GitHub API 失敗時發送告警到 Discord
 # - DISCORD_WEBHOOK_URL_2 (選填) 第 2 條失敗告警 Discord Webhook

@@ -28,13 +28,14 @@ function isTruthy(value, defaultValue = true) {
 
 /**
  * 根據當前香港時間（Asia/Hong_Kong，全年 UTC+8 無冬夏令）決定今輪 Cron 應觸發的港股 Workflow 清單。
- * 配合單一 Cron（5,20,30,40 1,2,3,5,8 * * mon-sat）運作，非目標時段回傳空陣列略過：
+ * 配合單一 Cron（5,20,30,40 1,2,3,5,8,13 * * mon-sat）運作，非目標時段回傳空陣列略過：
  * - 週一至五 09:05 HKT → hk-market-brief-bot / hk_premarket.yml
  * - 週一至五 09:40 HKT → HK-Stock-RS-Bot / stock_rank.yml (港股開市)
  * - 週一至五 11:40 HKT → HK-Stock-RS-Bot / stock_rank.yml (早市午休前)
  * - 週一至五 13:40 HKT → HK-Stock-RS-Bot / stock_rank.yml (港股午後)
  * - 週一至五 16:20 HKT → hk-market-brief-bot / hk_aftermarket.yml
  * - 週一至五 16:40 HKT → HK-Stock-RS-Bot / stock_rank.yml (收市定稿) + HK-EMA-Cross-Scan / ema_alert_1d.yml
+ * - 週一至六 21:05 HKT → hkex-disclosure-bot / daily_hkex_digest.yml (港交所披露易每日重點公告)
  * - 週六     10:30 HKT → HK-EMA-Cross-Scan / weekly_backtest.yml
  */
 export function resolveScheduledTargets(env = {}, now = new Date()) {
@@ -43,6 +44,21 @@ export function resolveScheduledTargets(env = {}, now = new Date()) {
   const targets = [];
 
   if (hkt.weekday === "Sun") {
+    return targets;
+  }
+
+  // 週一至六 21:05 HKT（13:05 UTC）：港交所披露易每日重點公告（週六可補抓週五 21:05 後盤後公告，無新公告不發訊）
+  if (hkt.hour === 21 && hkt.minute >= 0 && hkt.minute <= 10) {
+    targets.push({
+      label: "hkex-disclosure-bot 港交所披露易每日公告 (HKT 21:05)",
+      owner: env.HKEX_DISCLOSURE_OWNER || owner,
+      repo: env.HKEX_DISCLOSURE_REPO || "hkex-disclosure-bot",
+      workflow: env.HKEX_DISCLOSURE_WORKFLOW || "daily_hkex_digest.yml",
+      ref: env.HKEX_DISCLOSURE_REF || "main",
+      inputs: {
+        dry_run: "false",
+      },
+    });
     return targets;
   }
 
@@ -201,6 +217,7 @@ export default {
           `${env.GITHUB_OWNER || "JamesssssW"}/${env.HK_RS_REPO || "HK-Stock-RS-Bot"}`,
           `${env.GITHUB_OWNER || "JamesssssW"}/${env.HK_EMA_REPO || "HK-EMA-Cross-Scan"}`,
           `${env.GITHUB_OWNER || "JamesssssW"}/${env.HK_BRIEF_REPO || "hk-market-brief-bot"}`,
+          `${env.GITHUB_OWNER || "JamesssssW"}/${env.HKEX_DISCLOSURE_REPO || "hkex-disclosure-bot"}`,
         ],
       }),
       {

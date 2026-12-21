@@ -4,7 +4,7 @@
 
 ## 統管 Repo 與排程時間表（全年固定 `Asia/Hong_Kong` UTC+8）
 
-單一 Cron：`5,20,30,40 1,2,3,5,8 * * mon-sat`
+單一 Cron：`5,20,30,40 1,2,3,5,8,13 * * mon-sat`
 
 | 港澳時間 (HKT) | UTC | 星期 | 目標 Repo | Workflow | 傳入參數 |
 |---|---|---|---|---|---|
@@ -14,16 +14,18 @@
 | **13:40** | `05:40` | 週一至五 | `HK-Stock-RS-Bot` | `stock_rank.yml` | `session_label="港股午後"` |
 | **16:20** | `08:20` | 週一至五 | `hk-market-brief-bot` | `hk_aftermarket.yml` | `dry_run=false`, `force=false` |
 | **16:40** | `08:40` | 週一至五 | `HK-Stock-RS-Bot`<br>`HK-EMA-Cross-Scan` | `stock_rank.yml`<br>`ema_alert_1d.yml` | `session_label="收市定稿"`<br>`force_send="false"` |
+| **21:05** | `13:05` | 週一至六 | `hkex-disclosure-bot` | `daily_hkex_digest.yml` | `dry_run=false` |
 | **10:30** | `02:30` | 週六 | `HK-EMA-Cross-Scan` | `weekly_backtest.yml` | `lookback_days="90"` |
 
 ---
 
 ## 第一步：設定 GitHub Fine-grained Token (`GITHUB_TOKEN`)
 1. 前往 GitHub：**Settings → Developer settings → Personal access tokens → Fine-grained tokens**。
-2. 編輯或新建 Token，在 **Repository access → Only select repositories** 同時勾選以下 **3 個港股 Repo**：
+2. 編輯或新建 Token，在 **Repository access → Only select repositories** 同時勾選以下 **4 個港股 Repo**：
    - `JamesssssW/HK-Stock-RS-Bot`
    - `JamesssssW/HK-EMA-Cross-Scan`
    - `JamesssssW/hk-market-brief-bot`
+   - `JamesssssW/hkex-disclosure-bot`
 3. **Repository permissions**：將 **Actions** 設為 **Read and write**（其餘 No access）。
 
 ---

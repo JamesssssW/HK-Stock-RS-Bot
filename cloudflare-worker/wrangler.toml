@@ -21,6 +21,7 @@ HK_EMA_REF = "main"
 HK_EMA_BACKTEST_LOOKBACK_DAYS = "90"
 HK_BRIEF_REPO = "hk-market-brief-bot"
 HK_BRIEF_WORKFLOW_PREMARKET = "hk_premarket.yml"
+HK_BRIEF_WORKFLOW_MIDDAY = "hk_midday.yml"
 HK_BRIEF_WORKFLOW_AFTERMARKET = "hk_aftermarket.yml"
 HK_BRIEF_REF = "main"
 HK_BRIEF_INCLUDE_SOURCES = "true"
@@ -33,6 +34,7 @@ HKEX_DISCLOSURE_REF = "main"
 # - 週一至五 01:05 UTC = HKT 09:05 → hk-market-brief-bot / hk_premarket.yml（港股盤前速報）
 # - 週一至五 01:40 UTC = HKT 09:40 → HK-Stock-RS-Bot / stock_rank.yml（港股開市）
 # - 週一至五 03:40 UTC = HKT 11:40 → HK-Stock-RS-Bot / stock_rank.yml（早市午休前）
+# - 週一至五 04:05 UTC = HKT 12:05 → hk-market-brief-bot / hk_midday.yml（港股午盤速報）
 # - 週一至五 05:40 UTC = HKT 13:40 → HK-Stock-RS-Bot / stock_rank.yml（港股午後）
 # - 週一至五 08:20 UTC = HKT 16:20 → hk-market-brief-bot / hk_aftermarket.yml（港股盤後速報）
 # - 週一至五 08:40 UTC = HKT 16:40 → HK-Stock-RS-Bot / stock_rank.yml（收市定稿）+ HK-EMA-Cross-Scan / ema_alert_1d.yml
@@ -41,7 +43,7 @@ HKEX_DISCLOSURE_REF = "main"
 # 注意：Cloudflare Cron 星期語法為 1=SUN..7=SAT，使用 mon-sat 最明確無歧義
 [triggers]
 crons = [
-  "5,20,30,40 1,2,3,5,8,13 * * mon-sat",
+  "5,20,30,40 1,2,3,4,5,8,13 * * mon-sat",
 ]
 
 # 請透過 Cloudflare Dashboard 或 `wrangler secret put` 設定以下機密變數：

@@ -28,10 +28,11 @@ function isTruthy(value, defaultValue = true) {
 
 /**
  * 根據當前香港時間（Asia/Hong_Kong，全年 UTC+8 無冬夏令）決定今輪 Cron 應觸發的港股 Workflow 清單。
- * 配合單一 Cron（5,20,30,40 1,2,3,5,8,13 * * mon-sat）運作，非目標時段回傳空陣列略過：
+ * 配合單一 Cron（5,20,30,40 1,2,3,4,5,8,13 * * mon-sat）運作，非目標時段回傳空陣列略過：
  * - 週一至五 09:05 HKT → hk-market-brief-bot / hk_premarket.yml
  * - 週一至五 09:40 HKT → HK-Stock-RS-Bot / stock_rank.yml (港股開市)
  * - 週一至五 11:40 HKT → HK-Stock-RS-Bot / stock_rank.yml (早市午休前)
+ * - 週一至五 12:05 HKT → hk-market-brief-bot / hk_midday.yml (港股午盤)
  * - 週一至五 13:40 HKT → HK-Stock-RS-Bot / stock_rank.yml (港股午後)
  * - 週一至五 16:20 HKT → hk-market-brief-bot / hk_aftermarket.yml
  * - 週一至五 16:40 HKT → HK-Stock-RS-Bot / stock_rank.yml (收市定稿) + HK-EMA-Cross-Scan / ema_alert_1d.yml
@@ -92,6 +93,22 @@ export function resolveScheduledTargets(env = {}, now = new Date()) {
         dry_run: "false",
         force: "false",
         include_sources: includeSources ? "true" : "false",
+      },
+    });
+    return targets;
+  }
+
+  // 週一至五 12:05 HKT：港股午盤速報
+  if (hkt.hour === 12 && hkt.minute >= 0 && hkt.minute <= 10) {
+    targets.push({
+      label: "hk-market-brief-bot 港股午盤 (HKT 12:05)",
+      owner: env.HK_BRIEF_OWNER || owner,
+      repo: env.HK_BRIEF_REPO || "hk-market-brief-bot",
+      workflow: env.HK_BRIEF_WORKFLOW_MIDDAY || "hk_midday.yml",
+      ref: env.HK_BRIEF_REF || "main",
+      inputs: {
+        dry_run: "false",
+        force: "false",
       },
     });
     return targets;

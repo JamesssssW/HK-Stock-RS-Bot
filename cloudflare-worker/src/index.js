@@ -114,8 +114,25 @@ export function resolveScheduledTargets(env = {}, now = new Date()) {
     return targets;
   }
 
-  // 週一至五 16:20 HKT：港股盤後速報
-  if (hkt.hour === 16 && hkt.minute >= 15 && hkt.minute <= 25) {
+  // 週一至五 16:15 HKT（窗口 14..17，避開 16:20 盤後速報）：HK-Volume-Anomaly-Bot 收市定稿
+  if (hkt.hour === 16 && hkt.minute >= 14 && hkt.minute <= 17) {
+    targets.push({
+      label: "HK-Volume-Anomaly-Bot 港股收市定稿 (HKT 16:15)",
+      owner: env.HK_VOL_OWNER || owner,
+      repo: env.HK_VOL_REPO || "HK-Volume-Anomaly-Bot",
+      workflow: env.HK_VOL_WORKFLOW || "hk_volume_scan.yml",
+      ref: env.HK_VOL_REF || "main",
+      inputs: {
+        mode: "close",
+        force_send: "false",
+        dry_run: "false",
+      },
+    });
+    return targets;
+  }
+
+  // 週一至五 16:20 HKT（窗口 18..24，與 16:15 隔離）：港股盤後速報
+  if (hkt.hour === 16 && hkt.minute >= 18 && hkt.minute <= 24) {
     targets.push({
       label: "hk-market-brief-bot 港股盤後 (HKT 16:20)",
       owner: env.HK_BRIEF_OWNER || owner,
@@ -130,8 +147,8 @@ export function resolveScheduledTargets(env = {}, now = new Date()) {
     return targets;
   }
 
-  // 週一至五 :40（保留 35..45 分容錯窗口）：HK-Stock-RS-Bot + 16:40 加觸發 HK-EMA-Cross-Scan (1D)
-  if (hkt.minute >= 35 && hkt.minute <= 45) {
+  // 週一至五 :40（窗口 38..43，與 :45 雷達嚴格隔離）：HK-Stock-RS-Bot + 16:40 加觸發 HK-EMA-Cross-Scan (1D)
+  if (hkt.minute >= 38 && hkt.minute <= 43) {
     const rsSessionByHour = {
       9: "港股開市",
       11: "早市午休前",
@@ -164,6 +181,31 @@ export function resolveScheduledTargets(env = {}, now = new Date()) {
         });
       }
     }
+  }
+
+  // 週一至五 港股開市頭 15m/30m ＋ 早／午市量能異動雷達：
+  // 早市：09:45 (45..48)、10:00 (0..4)、10:30 (28..33)、11:00 (0..4)、11:30 (28..33)
+  // 午市：13:15 (14..17)、13:45 (45..48)、14:15 (14..17)、14:45 (45..48)、15:15 (14..17)、15:45 (45..48)
+  const isHkVolIntraday =
+    (hkt.hour === 9 && hkt.minute >= 45 && hkt.minute <= 48) ||
+    ((hkt.hour === 10 || hkt.hour === 11) &&
+      ((hkt.minute >= 0 && hkt.minute <= 4) || (hkt.minute >= 28 && hkt.minute <= 33))) ||
+    ((hkt.hour === 13 || hkt.hour === 14 || hkt.hour === 15) &&
+      ((hkt.minute >= 14 && hkt.minute <= 17) || (hkt.minute >= 45 && hkt.minute <= 48)));
+
+  if (isHkVolIntraday) {
+    targets.push({
+      label: `HK-Volume-Anomaly-Bot 盤中雷達 (HKT ${String(hkt.hour).padStart(2, "0")}:${String(hkt.minute).padStart(2, "0")})`,
+      owner: env.HK_VOL_OWNER || owner,
+      repo: env.HK_VOL_REPO || "HK-Volume-Anomaly-Bot",
+      workflow: env.HK_VOL_WORKFLOW || "hk_volume_scan.yml",
+      ref: env.HK_VOL_REF || "main",
+      inputs: {
+        mode: "intraday",
+        force_send: "false",
+        dry_run: "false",
+      },
+    });
   }
 
   return targets;
@@ -235,6 +277,7 @@ export default {
           `${env.GITHUB_OWNER || "JamesssssW"}/${env.HK_EMA_REPO || "HK-EMA-Cross-Scan"}`,
           `${env.GITHUB_OWNER || "JamesssssW"}/${env.HK_BRIEF_REPO || "hk-market-brief-bot"}`,
           `${env.GITHUB_OWNER || "JamesssssW"}/${env.HKEX_DISCLOSURE_REPO || "hkex-disclosure-bot"}`,
+          `${env.GITHUB_OWNER || "JamesssssW"}/${env.HK_VOL_REPO || "HK-Volume-Anomaly-Bot"}`,
         ],
       }),
       {

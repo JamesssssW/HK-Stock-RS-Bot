@@ -28,14 +28,20 @@ HK_BRIEF_INCLUDE_SOURCES = "true"
 HKEX_DISCLOSURE_REPO = "hkex-disclosure-bot"
 HKEX_DISCLOSURE_WORKFLOW = "daily_hkex_digest.yml"
 HKEX_DISCLOSURE_REF = "main"
+HK_VOL_REPO = "HK-Volume-Anomaly-Bot"
+HK_VOL_WORKFLOW = "hk_volume_scan.yml"
+HK_VOL_REF = "main"
 
 # 港股統一排程 Worker（僅使用 1 個 Cron Trigger；搭配 us-market-scheduler 合計 2 / 5）
 # 港股全年固定 Asia/Hong_Kong (UTC+8)，無冬夏令切換：
 # - 週一至五 01:05 UTC = HKT 09:05 → hk-market-brief-bot / hk_premarket.yml（港股盤前速報）
 # - 週一至五 01:40 UTC = HKT 09:40 → HK-Stock-RS-Bot / stock_rank.yml（港股開市）
+# - 週一至五 HKT 09:45/10:00 及 10:30/11:00/11:30 → HK-Volume-Anomaly-Bot（開市頭15m/30m＋早市量能雷達）
 # - 週一至五 03:40 UTC = HKT 11:40 → HK-Stock-RS-Bot / stock_rank.yml（早市午休前）
 # - 週一至五 04:05 UTC = HKT 12:05 → hk-market-brief-bot / hk_midday.yml（港股午盤速報）
+# - 週一至五 HKT 13:15/13:45/14:15/14:45/15:15/15:45 → HK-Volume-Anomaly-Bot（午市重開頭15m＋午市量能雷達）
 # - 週一至五 05:40 UTC = HKT 13:40 → HK-Stock-RS-Bot / stock_rank.yml（港股午後）
+# - 週一至五 08:15 UTC = HKT 16:15 → HK-Volume-Anomaly-Bot / hk_volume_scan.yml（港股收市量能定稿）
 # - 週一至五 08:20 UTC = HKT 16:20 → hk-market-brief-bot / hk_aftermarket.yml（港股盤後速報）
 # - 週一至五 08:40 UTC = HKT 16:40 → HK-Stock-RS-Bot / stock_rank.yml（收市定稿）+ HK-EMA-Cross-Scan / ema_alert_1d.yml
 # - 週一至六 13:05 UTC = HKT 21:05 → hkex-disclosure-bot / daily_hkex_digest.yml（港交所披露易每日重點公告）
@@ -43,10 +49,10 @@ HKEX_DISCLOSURE_REF = "main"
 # 注意：Cloudflare Cron 星期語法為 1=SUN..7=SAT，使用 mon-sat 最明確無歧義
 [triggers]
 crons = [
-  "5,20,30,40 1,2,3,4,5,8,13 * * mon-sat",
+  "0,5,15,20,30,40,45 1,2,3,4,5,6,7,8,13 * * mon-sat",
 ]
 
 # 請透過 Cloudflare Dashboard 或 `wrangler secret put` 設定以下機密變數：
-# - GITHUB_TOKEN          (必填) Fine-grained PAT，需包含 HK-Stock-RS-Bot、HK-EMA-Cross-Scan、hk-market-brief-bot、hkex-disclosure-bot 的 Actions: Read and write
+# - GITHUB_TOKEN          (必填) Fine-grained PAT，需包含 HK-Stock-RS-Bot、HK-EMA-Cross-Scan、hk-market-brief-bot、hkex-disclosure-bot、HK-Volume-Anomaly-Bot 的 Actions: Read and write
 # - DISCORD_WEBHOOK_URL   (選填) 呼叫 GitHub API 失敗時發送告警到 Discord
 # - DISCORD_WEBHOOK_URL_2 (選填) 第 2 條失敗告警 Discord Webhook

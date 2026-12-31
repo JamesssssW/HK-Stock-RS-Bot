@@ -1,8 +1,10 @@
 __pycache__/
 *.py[cod]
+.pytest_cache/
 .venv/
 venv/
 .env
 .wrangler/
 node_modules/
+universe_cache.json
 .DS_Store

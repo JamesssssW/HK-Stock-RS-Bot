@@ -1,359 +1,121 @@
+import argparse
 import io
+import json
 import os
 import re
-import sys
-import json
 import time
-from datetime import datetime, date, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
 import requests
 import yfinance as yf
-import pandas as pd
-import numpy as np
+
+from screener.config import (
+    ATR_MULTIPLIER,
+    ATR_PERIOD,
+    BENCHMARK,
+    BREAKOUT_MIN_CLOSE_POS,
+    BUY_CANDIDATE_BUFFER,
+    BUY_ZONE_HARD_MAX_PCT,
+    BUY_ZONE_HARD_MIN_PCT,
+    BUY_ZONE_MAX_ATR,
+    BUY_ZONE_MIN_ATR,
+    CHURNING_MAX_CLOSE_POS,
+    CHURNING_MIN_REL_VOL,
+    DISCORD_EMBED_DESC_LIMIT,
+    DIST_DAY_ATR_MULT,
+    DIST_DAY_LOOKBACK,
+    DIST_DAY_MAX_CLOSE_POS,
+    DIST_DAY_VOL_RATIO,
+    DOWNLOAD_BATCH_SIZE,
+    DOWNLOAD_BATCH_SLEEP,
+    DOWNLOAD_LOOKBACK_DAYS,
+    EARLY_BUY_MAX_EXT_ATR,
+    EARLY_BUY_MAX_EXT_PCT,
+    EARLY_CANDIDATE_BUFFER,
+    EARLY_EMA21_SLOPE_DAYS,
+    EARLY_MAX_DIST_HIGH_PCT,
+    EARLY_MIN_ABOVE_LOW_PCT,
+    EARLY_MIN_EXCESS_1M_PCT,
+    EARLY_RS_MAX,
+    EARLY_RS_MIN,
+    EARNINGS_DEMOTE_TRADING_DAYS,
+    EMA21_PULLBACK_MAX_ATR,
+    HISTORY_RETENTION_TRADING_DAYS,
+    HK_SECTORS,
+    HSCEI_BENCHMARK,
+    HSTECH_BENCHMARK,
+    HYSTERESIS_CONTINUITY_BONUS,
+    MA_FILTER_MIN_ATR_PCT,
+    MA_FILTER_MIN_RANGE_10D_PCT,
+    MAX_DIST_52W_HIGH_PCT,
+    MAX_PAIRWISE_CORR,
+    MAX_RETRY_MISSING,
+    MAX_SECTOR_IN_TOP_BUY,
+    MAX_SINGLE_POS_PCT,
+    MIN_ABOVE_52W_LOW_PCT,
+    MIN_AVG_DOLLAR_VOL,
+    MIN_PRICE,
+    MIN_RS_RATING,
+    MIN_UNIVERSE_SIZE,
+    OFFICIAL_HISTORY_SESSIONS,
+    PULLBACK_MAX_DOWN_VOL,
+    PULLBACK_MIN_CLOSE_POS,
+    QUADRANT_META,
+    RISK_PER_TRADE_PCT,
+    RS_BLUE_DOT_MIN_DIST,
+    RS_LINE_HIGH_TOLERANCE,
+    SECTOR_QUAD_BONUS,
+    TOP_BUY_COUNT,
+    TOP_EARLY_COUNT,
+    TOP_WATCH_COUNT,
+    TRACKER_FUND_ETF,
+    UD_VOL_RATIO_ACCUM,
+    UNIVERSE_CACHE_FILE,
+    USDCNY_FX_TICKER,
+    VCP_BBW_PCTILE_MAX,
+    VCP_MAX_DIST_HIGH_PCT,
+    VCP_RANGE_RATIO_MAX,
+    VCP_REL_VOL_DRY_MAX,
+    WATCH_CANDIDATE_BUFFER,
+)
+from screener.factors import (
+    build_robust_sector_indices,
+    classify_style_tag,
+    compute_hk_intraday_vol_progress,
+    compute_internal_breadth,
+    compute_scheme_c_rs,
+    count_ibd_distribution_days,
+    get_regime_rs_weights,
+)
+from screener.fundamentals import fetch_fundamentals_batch
+from screener.performance import (
+    calc_recent_buy_performance,
+    get_previous_buy_tickers,
+    load_previous_history,
+    save_current_history,
+)
+from screener.risk import (
+    build_exit_alerts,
+    compute_hybrid_stop,
+    compute_portfolio_risk_summary,
+    select_diversified_top_buy,
+)
+from screener.thematic import (
+    THEMATIC_VALUE_CHAIN,
+    annotate_second_order_beneficiaries,
+    detect_hot_themes,
+    get_thematic_meta,
+)
+
 
 # ==========================================
-# 1. 核心選股、RS 週期權重、買點型態、止跌濾網、真龍頭、潛伏起漲與風控參數（港股版）
+# 1. 港股代號標準化、行業映射與核心股池（含快取回退保護）
 # ==========================================
-BENCHMARK = '^HSI'                # 主基準：恒生指數
-HSTECH_BENCHMARK = '3033.HK'      # 科技風險偏好指標：南方恒生科技 ETF
-HSCEI_BENCHMARK = '2828.HK'       # 中資寬度指標：恒生中國企業 ETF
-HISTORY_FILE = 'stock_history.json'
-
-# 下載防限流與回溯天數參數（465 日曆日 ≈ 15 個月，確保足 252 個交易日計 12M 回報）
-DOWNLOAD_LOOKBACK_DAYS = 465      # 用 start 日期精準抓約 15 個月，避免 yfinance 拒收非標準 '15mo'
-DOWNLOAD_BATCH_SIZE = 50          # 每批下載 50 檔
-DOWNLOAD_BATCH_SLEEP = 1.0        # 每批間隔休眠秒數（如遇限流可調高至 1.2–1.5）
-MAX_RETRY_MISSING = 60            # 失敗標的單線程補抓上限
-
-# 經典 IBD 3M–12M RS 週期權重與 63 日下行波動率分母
-RS_WEIGHT_3M = 0.40               # 近 3 個月（63 交易日）超額回報權重 40%
-RS_WEIGHT_6M = 0.20               # 近 6 個月（126 交易日）超額回報權重 20%
-RS_WEIGHT_9M = 0.20               # 近 9 個月（189 交易日）超額回報權重 20%
-RS_WEIGHT_12M = 0.20              # 近 12 個月（252 交易日）超額回報權重 20%
-RS_VOL_WINDOW = 63                # 使用近 63 日（1 季）下行波動率做風險調整（只罰下跌日）
-RS_VOL_FLOOR_PCT = 1.2            # 下行波動率分母下限 1.2%（防低波公用股與橫盤股扭曲排名）
-
-# 基礎篩選與橫盤過濾門檻（港幣 HKD）
-MIN_PRICE = 2.0                   # 最低股價 HK$2.0（防仙股同時保留內銀／中特估等大型藍籌）
-MIN_AVG_DOLLAR_VOL = 50_000_000   # 20 日均成交額至少 5,000 萬港元（過濾低流動性老千股）
-MIN_RS_RATING = 80                # 主榜只推薦全市場 RS 80 分以上強勢股
-MAX_DIST_52W_HIGH_PCT = 20.0      # 主榜距離 52 週高點唔超過 20%
-MIN_ABOVE_52W_LOW_PCT = 25.0      # 主榜較 52 週低點已反彈至少 25%
-MA_FILTER_MIN_RANGE_10D_PCT = 0.7 # 近 10 日平均日振幅至少 0.7%（過濾私有化／死水橫盤股）
-MA_FILTER_MIN_ATR_PCT = 0.8       # 14 日 ATR 佔股價比例至少 0.8%
-
-# 潛伏起漲／早期轉勢榜單參數（Embed 3/3：不限 50/200MA，捕捉低位剛轉強股）
-EARLY_RS_MIN = 45                 # 潛伏名單最低 RS 評分（放寬至 45 捕捉底部剛轉勢股）
-EARLY_RS_MAX = 79                 # 潛伏名單最高 RS 評分（銜接主榜 80+）
-EARLY_BUY_MAX_EXT = 6.0           # 潛伏股買點乖離上限 +6%
-EARLY_MAX_DIST_HIGH_PCT = 45.0    # 容許距 52 週高點 45% 內（涵蓋低於 50MA 早期轉勢）
-EARLY_MIN_ABOVE_LOW_PCT = 10.0    # 較 52 週低點至少反彈 10%
-EARLY_MIN_EXCESS_1M_PCT = 3.0     # 近 1 個月至少跑贏恒指 +3%
-EARLY_EMA21_SLOPE_DAYS = 5        # EMA21 須轉平或向上（今日 ≥ 5 個交易日前）
-TOP_EARLY_COUNT = 10              # 潛伏起漲名單顯示前 10 檔
-
-# 防追高買點區間、VCP 縮量、EMA21 止跌與重度派發日濾網參數
-BUY_ZONE_MIN_EXT = -1.0           # 收緊至只容許輕微跌穿 EMA21 1% 以內
-BUY_ZONE_MAX_EXT = 8.0            # 距離 EMA21 8% 以內屬於安全可買區；超過 8% 撥入「乖離偏高觀察」
-EMA21_PULLBACK_MAX_EXT = 2.5      # 回踩 EMA21 判定上限（-1.0% 至 +2.5%）
-PULLBACK_MAX_DOWN_VOL = 1.0       # 下跌日量比上限（≤ 1.0x 代表縮量回調，唔放量下跌）
-PULLBACK_MIN_CLOSE_POS = 0.55     # 下影線支撐門檻（收市價位於全日波幅 55% 以上）
-DIST_DAY_LOOKBACK = 3             # 檢查近 3 個交易日有無重度機構派發日
-DIST_DAY_DROP_PCT = -3.0          # 重度派發日單日跌幅門檻（≤ -3.0%）
-DIST_DAY_VOL_RATIO = 1.5          # 重度派發日量比門檻（≥ 1.5x 20日均量）
-VCP_RANGE_RATIO_MAX = 0.78        # 價窄：近 5 日平均振幅 ÷ 近 20 日平均振幅 上限
-VCP_VOL_RATIO_MAX = 0.85          # 真縮量：近 5 日均量 ÷ 近 20 日均量 上限
-VCP_MAX_DIST_HIGH_PCT = 10.0      # 高位蓄勢：距離 52 週高點 10% 以內
-
-# 真龍頭強化參數（RS Line 52 週新高 + 個股跑贏所屬板塊等權合成指數）
-RS_LINE_HIGH_TOLERANCE = 0.995    # RS Line 處於 52 週高點 99.5% 以上即視為創年高
-RS_BLUE_DOT_MIN_DIST = 2.0        # 股價仍距年高 ≥ 2% 但 RS 線已創高（先行創高藍點）
-RS_BLUE_DOT_BONUS = 5.0           # 🔵RS先行創高 加分
-RS_NEW_HIGH_BONUS = 3.0           # ⚡RS創年高 加分
-SECTOR_LEADER_BONUS = 3.0         # 👑近 1M & 3M 雙雙跑贏所屬板塊 加分
-SECTOR_LAGGARD_PENALTY = -2.0     # 🐢近 1M & 3M 雙雙跑輸所屬板塊 扣分
-
-# 單筆風險倉位、財報避雷、歷史追蹤與 Discord 防爆字參數
-RISK_PER_TRADE_PCT = 1.0          # 每筆交易最大承受總資金虧損 1.0% (1R)
-MAX_SINGLE_POS_PCT = 15.0         # 單隻個股最大倉位上限 15%
-ATR_PERIOD = 14                   # 14 日 Wilder ATR
-ATR_MULTIPLIER = 2.0              # 2 倍 ATR 止損
-EARNINGS_DEMOTE_DAYS = 5          # 業績倒數 ≤ 5 天自動移入觀察榜避雷
-EARNINGS_WARN_DAYS = 7            # 業績倒數 6–7 天保留原榜並亮紅燈提醒
-EARNINGS_CANDIDATE_BUFFER = 8     # 預留候選補位數，確保降級後仍填滿 Top 10
-HISTORY_RETENTION_TRADING_DAYS = 30  # 歷史紀錄保留近 30 個交易日內曾上榜標的
-PERF_TRACK_LOOKBACK_DAYS = 20     # 績效摘要追蹤近 20 個交易日上榜主買股
-DISCORD_EMBED_DESC_LIMIT = 3950   # 單則 Embed 超過 3950 字元自動按卡片邊界拆分
-TOP_BUY_COUNT = 10                # 優先推薦買入前 10 檔
-TOP_WATCH_COUNT = 10              # 強勢但乖離偏高觀察前 10 檔
-
-# 11 大港股板塊（以板塊成分股建立「等權重合成指數」計算 RRG 輪動與個股板塊 Alpha）
-HK_SECTORS = {
-    'TECH':   '科網平台',
-    'SEMI':   '半導體硬件',
-    'AUTO':   '新能源車',
-    'FIN':    '金融高息',
-    'PHARMA': '創新藥醫療',
-    'CONS':   '新消費家電',
-    'RES':    '黃金有色',
-    'ENERGY': '油氣電訊公用',
-    'IND':    '工業航運',
-    'PROP':   '地產物管',
-    'GAME':   '澳門博彩',
-}
-
-# 板塊 RRG 象限對個股買點評分嘅 Top-Down 聯動加減分
-SECTOR_QUAD_BONUS = {
-    'Leading': 6.0,
-    'Improving': 3.0,
-    'Weakening': 0.0,
-    'Lagging': -3.0,
-}
-
-QUADRANT_META = {
-    'Leading': ('🟢', '領先'),
-    'Improving': ('🔵', '改善'),
-    'Weakening': ('🟡', '轉弱'),
-    'Lagging': ('🔴', '落後'),
-}
-
-# ==========================================
-# 2. 港股核心主題股池：ticker -> (中文簡稱, 中文主題標籤, 所屬板塊代碼)
-# 覆蓋恒生科技、恒指藍籌、國企指數及港股通熱門高流動性龍頭
-# ==========================================
-CUSTOM_HK_STOCKS = {
-    # --- 1. 科網平台、AI 應用與互聯網醫療 (TECH) ---
-    '0700.HK': ('騰訊控股',     '科網龍頭', 'TECH'),
-    '9988.HK': ('阿里巴巴-W',   'AI電商',   'TECH'),
-    '3690.HK': ('美團-W',       '本地生活', 'TECH'),
-    '1810.HK': ('小米集團-W',   'AI生態鏈', 'TECH'),
-    '9618.HK': ('京東集團-SW',  '電商物流', 'TECH'),
-    '9999.HK': ('網易-S',       '遊戲科網', 'TECH'),
-    '1024.HK': ('快手-W',       '短視頻AI', 'TECH'),
-    '9888.HK': ('百度集團-SW',  'AI大模型', 'TECH'),
-    '9961.HK': ('攜程集團-S',   '在線旅遊', 'TECH'),
-    '9626.HK': ('嗶哩嗶哩-W',   'Z世代社區','TECH'),
-    '0780.HK': ('同程旅行',     '在線旅遊', 'TECH'),
-    '0268.HK': ('金蝶國際',     '企業SaaS', 'TECH'),
-    '3888.HK': ('金山軟件',     'AI辦公',   'TECH'),
-    '0772.HK': ('閱文集團',     'IP文娛',   'TECH'),
-    '0020.HK': ('商湯-W',       'AI大模型', 'TECH'),
-    '1357.HK': ('美圖公司',     'AI應用',   'TECH'),
-    '1698.HK': ('騰訊音樂-SW',  '數字音樂', 'TECH'),
-    '9899.HK': ('網易雲音樂',   '數字音樂', 'TECH'),
-    '6618.HK': ('京東健康',     '互聯網醫療','TECH'),
-    '0241.HK': ('阿里健康',     '互聯網醫療','TECH'),
-    '1833.HK': ('平安好醫生',   '互聯網醫療','TECH'),
-    '0992.HK': ('聯想集團',     'AI PC',    'TECH'),
-    '6060.HK': ('眾安在綫',     '互聯網保險','TECH'),
-    '2013.HK': ('微盟集團',     '企業SaaS', 'TECH'),
-    '0763.HK': ('中興通訊',     '算力通信', 'TECH'),
-    '1797.HK': ('東方甄選',     '直播電商', 'TECH'),
-    '6608.HK': ('百融雲-W',     'AI金融',   'TECH'),
-    '2400.HK': ('心動公司',     '遊戲平台', 'TECH'),
-
-    # --- 2. 半導體、AI 硬件、光通信與機械人 (SEMI) ---
-    '0981.HK': ('中芯國際',     '國產晶片', 'SEMI'),
-    '1347.HK': ('華虹半導體',   '國產晶片', 'SEMI'),
-    '0285.HK': ('比亞迪電子',   'AI硬件',   'SEMI'),
-    '2382.HK': ('舜宇光學科技', '光學智駕', 'SEMI'),
-    '2018.HK': ('瑞聲科技',     '聲學光學', 'SEMI'),
-    '1415.HK': ('高偉電子',     '果鏈光學', 'SEMI'),
-    '1478.HK': ('丘鈦科技',     '光學模組', 'SEMI'),
-    '6088.HK': ('鴻騰精密',     'AI互連',   'SEMI'),
-    '0522.HK': ('ASMPT',        '晶片封裝', 'SEMI'),
-    '6869.HK': ('長飛光纖光纜', '光通信',   'SEMI'),
-    '9698.HK': ('萬國數據-SW',  '數據中心', 'SEMI'),
-    '3896.HK': ('金山雲',       'AI算力雲', 'SEMI'),
-    '9880.HK': ('優必選',       '人形機械人','SEMI'),
-    '9660.HK': ('地平線機器人', '智駕晶片', 'SEMI'),
-    '2498.HK': ('速騰聚創',     '激光雷達', 'SEMI'),
-    '2533.HK': ('黑芝麻智能',   '智駕晶片', 'SEMI'),
-    '0303.HK': ('偉易達',       '電子製造', 'SEMI'),
-
-    # --- 3. 新能源車與智能駕駛產業鏈 (AUTO) ---
-    '1211.HK': ('比亞迪股份',   '新能源車', 'AUTO'),
-    '2015.HK': ('理想汽車-W',   '新能源車', 'AUTO'),
-    '9868.HK': ('小鵬汽車-W',   '智駕電車', 'AUTO'),
-    '9866.HK': ('蔚來-SW',      '新能源車', 'AUTO'),
-    '9863.HK': ('零跑汽車',     '新能源車', 'AUTO'),
-    '0175.HK': ('吉利汽車',     '自主車企', 'AUTO'),
-    '2333.HK': ('長城汽車',     '自主車企', 'AUTO'),
-    '3606.HK': ('福耀玻璃',     '汽車玻璃', 'AUTO'),
-    '1316.HK': ('耐世特',       '汽車線控', 'AUTO'),
-    '1585.HK': ('雅迪控股',     '兩輪電動', 'AUTO'),
-    '0881.HK': ('中升控股',     '汽車經銷', 'AUTO'),
-
-    # --- 4. 金融、內銀、內險與券商 (FIN) ---
-    '0005.HK': ('滙豐控股',     '國際銀行', 'FIN'),
-    '1299.HK': ('友邦保險',     '亞洲壽險', 'FIN'),
-    '0388.HK': ('香港交易所',   '金融基建', 'FIN'),
-    '0939.HK': ('建設銀行',     '中特估高息','FIN'),
-    '1398.HK': ('工商銀行',     '中特估高息','FIN'),
-    '3988.HK': ('中國銀行',     '中特估高息','FIN'),
-    '1288.HK': ('農業銀行',     '中特估高息','FIN'),
-    '3968.HK': ('招商銀行',     '零售內銀', 'FIN'),
-    '1658.HK': ('郵儲銀行',     '中特估高息','FIN'),
-    '3328.HK': ('交通銀行',     '中特估高息','FIN'),
-    '2388.HK': ('中銀香港',     '本地銀行', 'FIN'),
-    '2888.HK': ('渣打集團',     '國際銀行', 'FIN'),
-    '2318.HK': ('中國平安',     '綜合內險', 'FIN'),
-    '2628.HK': ('中國人壽',     '大型內險', 'FIN'),
-    '2328.HK': ('中國財險',     '高息財險', 'FIN'),
-    '2601.HK': ('中國太保',     '大型內險', 'FIN'),
-    '1336.HK': ('新華保險',     '彈性內險', 'FIN'),
-    '0966.HK': ('中國太平',     '大型內險', 'FIN'),
-    '6030.HK': ('中信証券',     '龍頭券商', 'FIN'),
-    '3908.HK': ('中金公司',     '投行券商', 'FIN'),
-    '6881.HK': ('中國銀河',     '中資券商', 'FIN'),
-    '1776.HK': ('廣發證券',     '中資券商', 'FIN'),
-    '6886.HK': ('華泰證券',     '中資券商', 'FIN'),
-    '2611.HK': ('國泰君安',     '龍頭券商', 'FIN'),
-
-    # --- 5. 創新藥、CXO 與醫療器械 (PHARMA) ---
-    '6160.HK': ('百濟神州',     '出海創新藥','PHARMA'),
-    '1801.HK': ('信達生物',     '創新藥龍頭','PHARMA'),
-    '9926.HK': ('康方生物',     '雙抗創新藥','PHARMA'),
-    '2269.HK': ('藥明生物',     'CXO龍頭',  'PHARMA'),
-    '2359.HK': ('藥明康德',     'CXO龍頭',  'PHARMA'),
-    '2268.HK': ('藥明合聯',     'ADC外包',  'PHARMA'),
-    '1093.HK': ('石藥集團',     '大型製藥', 'PHARMA'),
-    '1177.HK': ('中國生物製藥', '大型製藥', 'PHARMA'),
-    '3692.HK': ('翰森製藥',     '創新製藥', 'PHARMA'),
-    '6990.HK': ('科倫博泰生物', 'ADC創新藥','PHARMA'),
-    '9688.HK': ('再鼎醫藥',     '創新藥',   'PHARMA'),
-    '1877.HK': ('君實生物',     '創新藥',   'PHARMA'),
-    '9995.HK': ('榮昌生物',     'ADC創新藥','PHARMA'),
-    '1530.HK': ('三生製藥',     '生物製藥', 'PHARMA'),
-    '2367.HK': ('巨子生物',     '醫美護膚', 'PHARMA'),
-    '1099.HK': ('國藥控股',     '醫藥分銷', 'PHARMA'),
-    '1066.HK': ('威高股份',     '醫療器械', 'PHARMA'),
-    '3759.HK': ('康龍化成',     'CXO外包',  'PHARMA'),
-    '2096.HK': ('先聲藥業',     '創新製藥', 'PHARMA'),
-
-    # --- 6. 新消費、餐飲、運動與家電出海 (CONS) ---
-    '9992.HK': ('泡泡瑪特',     '潮玩出海', 'CONS'),
-    '6181.HK': ('老鋪黃金',     '古法黃金', 'CONS'),
-    '9896.HK': ('名創優品',     'IP零售',   'CONS'),
-    '2020.HK': ('安踏體育',     '運動服飾', 'CONS'),
-    '2331.HK': ('李寧',         '運動服飾', 'CONS'),
-    '1368.HK': ('特步國際',     '運動服飾', 'CONS'),
-    '3998.HK': ('波司登',       '品牌服飾', 'CONS'),
-    '2313.HK': ('申洲國際',     '服裝代工', 'CONS'),
-    '9633.HK': ('農夫山泉',     '必選飲品', 'CONS'),
-    '6862.HK': ('海底撈',       '連鎖餐飲', 'CONS'),
-    '9987.HK': ('百勝中國',     '連鎖餐飲', 'CONS'),
-    '0291.HK': ('華潤啤酒',     '啤酒龍頭', 'CONS'),
-    '0168.HK': ('青島啤酒股份', '啤酒龍頭', 'CONS'),
-    '2319.HK': ('蒙牛乳業',     '乳業龍頭', 'CONS'),
-    '0322.HK': ('康師傅控股',   '食品飲料', 'CONS'),
-    '0220.HK': ('統一企業中國', '食品飲料', 'CONS'),
-    '6690.HK': ('海爾智家',     '家電出海', 'CONS'),
-    '0300.HK': ('美的集團',     '家電出海', 'CONS'),
-    '0921.HK': ('海信家電',     '家電出海', 'CONS'),
-    '1070.HK': ('TCL電子',      '智能顯示', 'CONS'),
-    '6969.HK': ('思摩爾國際',   '新型煙草', 'CONS'),
-    '1929.HK': ('周大福',       '珠寶零售', 'CONS'),
-    '1913.HK': ('普拉達',       '奢侈品牌', 'CONS'),
-    '1910.HK': ('新秀麗',       '旅遊消費', 'CONS'),
-    '1179.HK': ('華住集團-S',   '酒店連鎖', 'CONS'),
-    '9985.HK': ('衛龍美味',     '休閒零食', 'CONS'),
-    '1318.HK': ('毛戈平',       '國貨美妝', 'CONS'),
-    '2097.HK': ('蜜雪集團',     '現製茶飲', 'CONS'),
-    '0325.HK': ('布魯可',       '拼搭潮玩', 'CONS'),
-    '1876.HK': ('百威亞太',     '高端啤酒', 'CONS'),
-    '0288.HK': ('萬洲國際',     '肉製品',   'CONS'),
-
-    # --- 7. 黃金、銅鋁有色與煤炭資源 (RES) ---
-    '2899.HK': ('紫金礦業',     '金銅龍頭', 'RES'),
-    '1818.HK': ('招金礦業',     '黃金礦業', 'RES'),
-    '1787.HK': ('山東黃金',     '黃金礦業', 'RES'),
-    '2099.HK': ('中國黃金國際', '黃金礦業', 'RES'),
-    '1378.HK': ('中國宏橋',     '高息鋁業', 'RES'),
-    '2600.HK': ('中國鋁業',     '鋁業龍頭', 'RES'),
-    '3993.HK': ('洛陽鉬業',     '銅鈷礦業', 'RES'),
-    '0358.HK': ('江西銅業股份', '銅業龍頭', 'RES'),
-    '1208.HK': ('五礦資源',     '海外銅礦', 'RES'),
-    '1772.HK': ('贛鋒鋰業',     '鋰資源',   'RES'),
-    '9696.HK': ('天齊鋰業',     '鋰資源',   'RES'),
-    '1088.HK': ('中國神華',     '高息煤炭', 'RES'),
-    '1171.HK': ('兗礦能源',     '煤炭資源', 'RES'),
-    '1898.HK': ('中煤能源',     '高息煤炭', 'RES'),
-    '0914.HK': ('海螺水泥',     '建材水泥', 'RES'),
-    '3323.HK': ('中國建材',     '建材水泥', 'RES'),
-    '2689.HK': ('玖龍紙業',     '造紙包裝', 'RES'),
-
-    # --- 8. 油氣、電訊與電力公用高息 (ENERGY) ---
-    '0883.HK': ('中國海洋石油', '高息油氣', 'ENERGY'),
-    '0857.HK': ('中國石油股份', '高息油氣', 'ENERGY'),
-    '0386.HK': ('中國石油化工', '高息油氣', 'ENERGY'),
-    '0941.HK': ('中國移動',     '電訊高息', 'ENERGY'),
-    '0728.HK': ('中國電信',     '電訊高息', 'ENERGY'),
-    '0762.HK': ('中國聯通',     '電訊高息', 'ENERGY'),
-    '0002.HK': ('中電控股',     '本地公用', 'ENERGY'),
-    '0003.HK': ('香港中華煤氣', '本地公用', 'ENERGY'),
-    '0006.HK': ('電能實業',     '本地公用', 'ENERGY'),
-    '1038.HK': ('長江基建集團', '環球基建', 'ENERGY'),
-    '0836.HK': ('華潤電力',     '火電綠電', 'ENERGY'),
-    '0902.HK': ('華能國際電力', '火電公用', 'ENERGY'),
-    '0916.HK': ('龍源電力',     '風電綠電', 'ENERGY'),
-    '1816.HK': ('中廣核電力',   '核電高息', 'ENERGY'),
-    '2688.HK': ('新奧能源',     '城市燃氣', 'ENERGY'),
-    '1193.HK': ('華潤燃氣',     '城市燃氣', 'ENERGY'),
-    '0968.HK': ('信義光能',     '光伏玻璃', 'ENERGY'),
-    '3800.HK': ('協鑫科技',     '光伏硅料', 'ENERGY'),
-
-    # --- 9. 工業製造、航運港口與物流航空 (IND) ---
-    '1919.HK': ('中遠海控',     '高息航運', 'IND'),
-    '0316.HK': ('東方海外國際', '集運航運', 'IND'),
-    '1308.HK': ('海豐國際',     '亞洲航運', 'IND'),
-    '2343.HK': ('太平洋航運',   '乾散航運', 'IND'),
-    '0144.HK': ('招商局港口',   '高息港口', 'IND'),
-    '0669.HK': ('創科實業',     '電動工具', 'IND'),
-    '2338.HK': ('濰柴動力',     '重卡引擎', 'IND'),
-    '3898.HK': ('時代電氣',     '軌交功率', 'IND'),
-    '1766.HK': ('中國中車',     '軌交設備', 'IND'),
-    '1157.HK': ('中聯重科',     '工程機械', 'IND'),
-    '1882.HK': ('海天國際',     '注塑機械', 'IND'),
-    '0390.HK': ('中國中鐵',     '中特估基建','IND'),
-    '1186.HK': ('中國鐵建',     '中特估基建','IND'),
-    '1800.HK': ('中國交通建設', '中特估基建','IND'),
-    '2618.HK': ('京東物流',     '綜合物流', 'IND'),
-    '0293.HK': ('國泰航空',     '本地航空', 'IND'),
-    '0753.HK': ('中國國航',     '內地航空', 'IND'),
-    '1055.HK': ('中國南方航空', '內地航空', 'IND'),
-    '0267.HK': ('中信股份',     '綜合央企', 'IND'),
-
-    # --- 10. 地產、物管與本地綜合企業 (PROP) ---
-    '0001.HK': ('長和',         '綜合企業', 'PROP'),
-    '1113.HK': ('長實集團',     '本地地產', 'PROP'),
-    '0016.HK': ('新鴻基地產',   '本地地產', 'PROP'),
-    '0012.HK': ('恒基地產',     '本地地產', 'PROP'),
-    '0083.HK': ('信和置業',     '本地地產', 'PROP'),
-    '0019.HK': ('太古股份公司A','本地綜合', 'PROP'),
-    '0823.HK': ('領展房產基金', '本地REIT', 'PROP'),
-    '1997.HK': ('九龍倉置業',   '本地收租', 'PROP'),
-    '0066.HK': ('港鐵公司',     '本地公用', 'PROP'),
-    '1109.HK': ('華潤置地',     '央企內房', 'PROP'),
-    '0688.HK': ('中國海外發展', '央企內房', 'PROP'),
-    '0960.HK': ('龍湖集團',     '民企內房', 'PROP'),
-    '3900.HK': ('綠城中國',     '品質內房', 'PROP'),
-    '0123.HK': ('越秀地產',     '國企內房', 'PROP'),
-    '1209.HK': ('華潤萬象生活', '商管物管', 'PROP'),
-    '2423.HK': ('貝殼-W',       '房產平台', 'PROP'),
-
-    # --- 11. 澳門博彩與娛樂 (GAME) ---
-    '0027.HK': ('銀河娛樂',     '澳門博彩', 'GAME'),
-    '1928.HK': ('金沙中國',     '澳門博彩', 'GAME'),
-    '2282.HK': ('美高梅中國',   '澳門博彩', 'GAME'),
-    '1128.HK': ('永利澳門',     '澳門博彩', 'GAME'),
-    '0880.HK': ('澳博控股',     '澳門博彩', 'GAME'),
-    '0200.HK': ('新濠國際發展', '澳門博彩', 'GAME'),
-}
-
-
 def normalize_hk_ticker(raw_sym):
-    """將 'SEHK: 5'、'00700'、'700.HK' 等格式統一轉為 Yahoo Finance 港股 4 位補零格式（如 '0005.HK'、'0700.HK'）"""
+    """將 'SEHK: 5'、'00700'、'700.HK' 等格式統一轉為 Yahoo Finance 4 位補零格式（如 '0700.HK'）"""
     if raw_sym is None or pd.isna(raw_sym):
         return None
     digits = re.sub(r'\D', '', str(raw_sym))
@@ -395,12 +157,38 @@ def map_hk_sector_text(raw_text):
     return None
 
 
-# ==========================================
-# 3. 動態獲取港股股票池 (Wikipedia HSI + HSCEI + 內建 11 大港股核心主題池)
-# ==========================================
-def fetch_hk_stock_universe():
-    """從 Wikipedia 抓取恒生指數與恒生國企成分股，並無縫合併內建 11 大港股核心主題池"""
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; HKStockRSBot/1.0)"}
+def _load_universe_cache(cache_file=UNIVERSE_CACHE_FILE):
+    if os.path.exists(cache_file):
+        try:
+            with open(cache_file, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            u = data.get('universe', [])
+            m = data.get('ticker_sector_map', {})
+            n = data.get('ticker_name_map', {})
+            if isinstance(u, list) and len(u) >= MIN_UNIVERSE_SIZE:
+                return set(u), dict(m), dict(n)
+        except Exception as e:
+            print(f"⚠️ 讀取港股池快取失敗：{e}")
+    return set(), {}, {}
+
+
+def _save_universe_cache(universe, ticker_sector_map, ticker_name_map, cache_file=UNIVERSE_CACHE_FILE):
+    try:
+        payload = {
+            'updated_at': datetime.now(timezone.utc).isoformat(),
+            'universe': universe,
+            'ticker_sector_map': ticker_sector_map,
+            'ticker_name_map': ticker_name_map,
+        }
+        with open(cache_file, 'w', encoding='utf-8') as f:
+            json.dump(payload, f, ensure_ascii=False)
+    except Exception as e:
+        print(f"⚠️ 寫入港股池快取失敗（略過）：{e}")
+
+
+def fetch_hk_stock_universe(cache_file=UNIVERSE_CACHE_FILE):
+    """從 Wikipedia 抓取恒生指數與恒生國企成分股，異常時自動回退至本地快取並合併 11 大主題價值鏈"""
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; HKStockRSBot/2.0)"}
     tickers_set = set()
     ticker_sector_map = {}
     ticker_name_map = {}
@@ -424,7 +212,7 @@ def fetch_hk_stock_universe():
                 name_col = next((c for c in cols if "name" in c.lower() or "company" in c.lower()), None)
                 sec_col = next(
                     (c for c in cols if any(k in c.lower() for k in ("industry", "sector", "sub-index"))),
-                    None
+                    None,
                 )
 
                 for _, r in tbl.iterrows():
@@ -442,181 +230,47 @@ def fetch_hk_stock_universe():
         except Exception as e:
             print(f"⚠️ 抓取成分股來源失敗 ({url}): {e}")
 
-    # 內建核心主題股池優先提供中文簡稱與精準板塊分類
-    for sym, (zh_name, _, sec_code) in CUSTOM_HK_STOCKS.items():
+    if len(tickers_set) < 50:
+        cached_u, cached_m, cached_n = _load_universe_cache(cache_file)
+        if cached_u:
+            print(f"🛟 Wikipedia 抓取僅得 {len(tickers_set)} 檔，已合併本地快取回退池（{len(cached_u)} 檔）")
+            tickers_set.update(cached_u)
+            for k, v in cached_m.items():
+                ticker_sector_map.setdefault(k, v)
+            for k, v in cached_n.items():
+                ticker_name_map.setdefault(k, v)
+
+    for sym, meta in THEMATIC_VALUE_CHAIN.items():
         tickers_set.add(sym)
-        ticker_name_map[sym] = zh_name
+        ticker_name_map[sym] = meta['name']
+        sec_code = meta.get('sector_code')
         if sec_code in HK_SECTORS:
             ticker_sector_map[sym] = sec_code
 
     universe = sorted(tickers_set)
+    if len(universe) >= MIN_UNIVERSE_SIZE:
+        _save_universe_cache(universe, ticker_sector_map, ticker_name_map, cache_file)
+
     print(
-        f"✅ 成功載入港股核心監控池（HSI+HSCEI+HSTECH+11主題）：共 {len(universe)} 檔"
-        f"（含 {len(CUSTOM_HK_STOCKS)} 檔精選主題股｜已匹配板塊 {len(ticker_sector_map)} 檔）"
+        f"✅ 成功載入港股核心監控池（HSI+HSCEI+HSTECH+11主題價值鏈）：共 {len(universe)} 檔"
+        f"（含 {len(THEMATIC_VALUE_CHAIN)} 檔精選主題股｜已匹配板塊 {len(ticker_sector_map)} 檔）"
     )
     return universe, ticker_sector_map, ticker_name_map
 
 
 # ==========================================
-# 4. 歷史上榜紀錄處理（按港股交易日去重，追蹤同榜升降與跨榜晉級）
-# ==========================================
-def load_previous_history():
-    if os.path.exists(HISTORY_FILE):
-        try:
-            with open(HISTORY_FILE, 'r', encoding='utf-8') as f:
-                return json.load(f)
-        except Exception as e:
-            print(f"讀取歷史紀錄失敗：{e}")
-    return {}
-
-
-def save_current_history(buy_df, watch_df, early_df, trade_date, retention_cutoff_date=None):
-    """保留近 30 個交易日內曾上榜的所有個股（不清空暫時落榜股），並記錄當日價位與止損位"""
-    prev = load_previous_history()
-    updated = {}
-
-    if retention_cutoff_date is None:
-        retention_cutoff_date = (
-            datetime.now(ZoneInfo("Asia/Hong_Kong")).date() - timedelta(days=45)
-        ).strftime('%Y-%m-%d')
-
-    for t, payload in prev.items():
-        recs = [
-            r for r in payload.get('records', [])
-            if isinstance(r, dict) and r.get('date', '') >= retention_cutoff_date
-        ]
-        if recs:
-            updated[t] = {"records": recs[-HISTORY_RETENTION_TRADING_DAYS:]}
-
-    combined = pd.concat([buy_df, watch_df, early_df], ignore_index=True)
-    for _, row in combined.iterrows():
-        t = row['ticker']
-        if pd.notna(row.get('buy_rank')):
-            rank = int(row['buy_rank'])
-        elif pd.notna(row.get('watch_rank')):
-            rank = int(row['watch_rank'])
-        else:
-            rank = int(row['early_rank'])
-        bucket = row['bucket']
-
-        records = list(updated.get(t, {}).get('records', []))
-        entry = {
-            "date": trade_date,
-            "rank": rank,
-            "bucket": bucket,
-            "rs": int(row['rs_rating']),
-            "price": round(float(row['price']), 2),
-            "stop_price": round(float(row['stop_price']), 2),
-        }
-
-        records = [r for r in records if r.get('date') != trade_date]
-        records.append(entry)
-        records.sort(key=lambda r: r.get('date', ''))
-        updated[t] = {"records": records[-HISTORY_RETENTION_TRADING_DAYS:]}
-
-    with open(HISTORY_FILE, 'w', encoding='utf-8') as f:
-        json.dump(updated, f, ensure_ascii=False, indent=2)
-
-
-def calc_recent_buy_performance(prev_history, close_df, low_df, hsi_dates, trade_date):
-    """用最新行情自動追蹤近 20 個交易日上榜主買股嘅 5D／10D 勝率、平均報酬與觸損率"""
-    if not prev_history or close_df.empty or len(hsi_dates) < 6:
-        return "📈 **近20日主買追蹤**：樣本累積中（待滿 5 個交易日後自動統計）"
-
-    date_strs = [d.strftime('%Y-%m-%d') for d in hsi_dates]
-    date_to_pos = {ds: idx for idx, ds in enumerate(date_strs)}
-    window_start_idx = max(0, len(date_strs) - (PERF_TRACK_LOOKBACK_DAYS + 1))
-    window_start_date = date_strs[window_start_idx]
-
-    signals = []
-    for t, payload in prev_history.items():
-        if t not in close_df.columns:
-            continue
-        buy_recs = [
-            r for r in payload.get('records', [])
-            if r.get('bucket') == 'buy'
-            and window_start_date <= r.get('date', '') < trade_date
-            and r.get('date') in date_to_pos
-        ]
-        buy_recs.sort(key=lambda r: r['date'])
-
-        last_sig_pos = None
-        for r in buy_recs:
-            pos = date_to_pos[r['date']]
-            if last_sig_pos is not None and (pos - last_sig_pos) < 5:
-                continue
-            entry_price = r.get('price')
-            if entry_price is None or not np.isfinite(float(entry_price)) or float(entry_price) <= 0:
-                fallback_px = close_df[t].iloc[pos]
-                if pd.isna(fallback_px) or not np.isfinite(fallback_px) or float(fallback_px) <= 0:
-                    continue
-                entry_price = float(fallback_px)
-            else:
-                entry_price = float(entry_price)
-
-            raw_stop = r.get('stop_price')
-            stop_price = (
-                float(raw_stop)
-                if raw_stop is not None and np.isfinite(float(raw_stop)) and float(raw_stop) > 0
-                else None
-            )
-            signals.append((t, pos, entry_price, stop_price))
-            last_sig_pos = pos
-
-    n_bars = len(close_df)
-    parts = []
-    for horizon in (5, 10):
-        rets = []
-        stop_hits = 0
-        stop_checked = 0
-        for t, pos, entry_px, stop_px in signals:
-            exit_pos = pos + horizon
-            if exit_pos >= n_bars:
-                continue
-            exit_px = close_df[t].iloc[exit_pos]
-            if pd.isna(exit_px) or not np.isfinite(exit_px):
-                continue
-            exit_px = float(exit_px)
-
-            hit_stop = False
-            if stop_px is not None and t in low_df.columns:
-                stop_checked += 1
-                fwd_lows = low_df[t].iloc[pos + 1:exit_pos + 1].dropna()
-                if not fwd_lows.empty and float(fwd_lows.min()) <= stop_px:
-                    hit_stop = True
-                    stop_hits += 1
-
-            realized_ret = ((stop_px - entry_px) / entry_px * 100.0) if hit_stop else ((exit_px - entry_px) / entry_px * 100.0)
-            if np.isfinite(realized_ret):
-                rets.append(realized_ret)
-
-        if rets:
-            win_rate = sum(1 for x in rets if x > 0) / len(rets) * 100.0
-            avg_ret = float(np.mean(rets))
-            if stop_checked > 0:
-                stop_rate = stop_hits / stop_checked * 100.0
-                stop_txt = f" · 觸損 {stop_rate:.0f}%"
-            else:
-                stop_txt = ""
-            parts.append(f"{horizon}D 勝率 {win_rate:.0f}% · 均報 {avg_ret:+.1f}%{stop_txt} (n={len(rets)})")
-
-    if not parts:
-        return "📈 **近20日主買追蹤**：樣本累積中（待滿 5 個交易日後自動統計）"
-    return f"📈 **近20日主買追蹤**：{'｜'.join(parts)}"
-
-
-# ==========================================
-# 5. 分批安全下載約 15 個月日線行情（防 SQLite 鎖死＋分段單線程補抓）
+# 2. 分批安全下載約 15 個月完整 OHLCV（新增 Open 欄位 + 香港日期基準）
 # ==========================================
 def download_ohlcv_in_batches(
     ticker_list,
     batch_size=DOWNLOAD_BATCH_SIZE,
     sleep_sec=DOWNLOAD_BATCH_SLEEP,
-    lookback_days=DOWNLOAD_LOOKBACK_DAYS
+    lookback_days=DOWNLOAD_LOOKBACK_DAYS,
 ):
-    """分批下載約 15 個月日線數據（足夠計算 252 日 12M 回報），限制並發並自動分段補抓失敗標的"""
-    start_str = (date.today() - timedelta(days=lookback_days)).strftime('%Y-%m-%d')
-    close_parts, high_parts, low_parts, vol_parts = [], [], [], []
+    """分批下載約 15 個月完整 OHLCV 數據，限制並發並自動分段補抓失敗標的"""
+    hkt_today = datetime.now(ZoneInfo("Asia/Hong_Kong")).date()
+    start_str = (hkt_today - timedelta(days=lookback_days)).strftime('%Y-%m-%d')
+    open_parts, close_parts, high_parts, low_parts, vol_parts = [], [], [], [], []
 
     def _fetch_chunk(chunk, threads_opt):
         raw = yf.download(
@@ -624,17 +278,19 @@ def download_ohlcv_in_batches(
             start=start_str,
             progress=False,
             auto_adjust=True,
-            threads=threads_opt
+            threads=threads_opt,
         )
         if raw is None or raw.empty:
             return
         if isinstance(raw.columns, pd.MultiIndex):
+            open_parts.append(raw['Open'])
             close_parts.append(raw['Close'])
             high_parts.append(raw['High'])
             low_parts.append(raw['Low'])
             vol_parts.append(raw['Volume'])
         else:
             sym = chunk[0]
+            open_parts.append(raw[['Open']].rename(columns={'Open': sym}))
             close_parts.append(raw[['Close']].rename(columns={'Close': sym}))
             high_parts.append(raw[['High']].rename(columns={'High': sym}))
             low_parts.append(raw[['Low']].rename(columns={'Low': sym}))
@@ -648,7 +304,7 @@ def download_ohlcv_in_batches(
         df.index = pd.to_datetime(df.index).tz_localize(None)
         return df.loc[:, ~df.columns.duplicated(keep='last')]
 
-    print(f"📅 行情起始日期：{start_str}（約 15 個月，支援經典 3M–12M RS 計算）")
+    print(f"📅 港股行情起始日期：{start_str}（香港基準約 15 個月，完整 OHLCV 支援方案 C RS 與實盤歸因）")
     for i in range(0, len(ticker_list), batch_size):
         chunk = ticker_list[i:i + batch_size]
         print(f"正在下載第 {i + 1}–{min(i + batch_size, len(ticker_list))} 檔港股行情...")
@@ -660,6 +316,7 @@ def download_ohlcv_in_batches(
         if i + batch_size < len(ticker_list):
             time.sleep(sleep_sec)
 
+    open_df = _merge(open_parts)
     close_df = _merge(close_parts)
     high_df = _merge(high_parts)
     low_df = _merge(low_parts)
@@ -681,78 +338,20 @@ def download_ohlcv_in_batches(
                 _fetch_chunk(retry_chunk, threads_opt=False)
             except Exception as e:
                 print(f"⚠️ 補抓分段失敗（已略過）：{e}")
+        open_df = _merge(open_parts)
         close_df = _merge(close_parts)
         high_df = _merge(high_parts)
         low_df = _merge(low_parts)
         vol_df = _merge(vol_parts)
 
-    return close_df, high_df, low_df, vol_df
+    return open_df, close_df, high_df, low_df, vol_df
 
 
-def get_earnings_warning(ticker):
-    """查詢下次業績日期（以香港日期計），回傳 (顯示文字, 是否亮紅燈, 剩餘天數)"""
-    try:
-        cal = yf.Ticker(ticker).calendar
-        earn_dates = []
-        if isinstance(cal, dict):
-            raw_ed = cal.get('Earnings Date')
-            if isinstance(raw_ed, (list, tuple)):
-                earn_dates = list(raw_ed)
-            elif raw_ed is not None:
-                earn_dates = [raw_ed]
-        elif isinstance(cal, pd.DataFrame) and not cal.empty:
-            if 'Earnings Date' in cal.index:
-                earn_dates = list(cal.loc['Earnings Date'].values)
-
-        today = datetime.now(ZoneInfo("Asia/Hong_Kong")).date()
-        valid_days = []
-        for ed in earn_dates:
-            if isinstance(ed, datetime):
-                d = ed.date()
-            elif isinstance(ed, date):
-                d = ed
-            elif isinstance(ed, pd.Timestamp):
-                d = ed.date()
-            else:
-                continue
-            diff = (d - today).days
-            if diff >= 0:
-                valid_days.append((diff, d))
-
-        if valid_days:
-            valid_days.sort(key=lambda x: x[0])
-            days_left, next_d = valid_days[0]
-            if days_left <= EARNINGS_WARN_DAYS:
-                return f"🚨業績剩{days_left}日({next_d.strftime('%m/%d')})", True, days_left
-            elif days_left <= 14:
-                return f"📅業績 {next_d.strftime('%m/%d')}", False, days_left
-            return "", False, days_left
-    except Exception:
-        pass
-    return "", False, None
-
-
-def build_synthetic_sector_indices(close_df, ticker_sector_map):
-    """以各板塊成分股日報酬建立等權重合成指數（解決港股細分板塊 ETF 缺乏及流動性不足問題）"""
-    daily_ret = close_df.pct_change(1, fill_method=None).clip(lower=-0.35, upper=0.35)
-    sector_members = {sec: [] for sec in HK_SECTORS}
-    for sym, sec in ticker_sector_map.items():
-        if sec in sector_members and sym in daily_ret.columns:
-            sector_members[sec].append(sym)
-
-    sector_index_map = {}
-    for sec, members in sector_members.items():
-        if len(members) < 3:
-            continue
-        ew_ret = daily_ret[members].mean(axis=1, skipna=True).fillna(0.0)
-        sec_idx = (1.0 + ew_ret).cumprod() * 100.0
-        sector_index_map[sec] = sec_idx
-
-    return pd.DataFrame(sector_index_map, index=close_df.index)
-
-
+# ==========================================
+# 3. 11 大港股合成板塊 RRG 與多維港股大市 Regime 濾網
+# ==========================================
 def calc_sector_rrg_states(close_df, sector_idx_df):
-    """用 EMA 100 軸標準化 RRG 判定 11 大港股板塊等權合成指數嘅強弱象限"""
+    """用 EMA 100 軸標準化 RRG 判定 11 大港股穩健合成板塊指數強弱象限"""
     hsi_s = close_df[BENCHMARK].dropna()
     sector_states = {}
 
@@ -799,8 +398,17 @@ def calc_sector_rrg_states(close_df, sector_idx_df):
     return sector_states
 
 
-def build_macro_header(close_df, trade_date, sector_states, intraday_meta):
-    """頂部港股大市濾網（^HSI / 3033.HK 恒生科技 / 2828.HK 國企 / HSI 20D 波幅 + 四檔動態倉位係數 + 領先板塊）"""
+def build_macro_header(
+    close_df,
+    vol_df,
+    raw_usdcny,
+    trade_date,
+    sector_states,
+    breadth_stats,
+    intraday_meta,
+    session_label="",
+):
+    """多維港股大市濾網（^HSI / 3033.HK / 2828.HK / 20D波幅 / 內部廣度 / 2800+3033派發日 / USD/CNY 匯率壓力）"""
     hsi_s = close_df[BENCHMARK].dropna()
     hsi_sma200 = float(hsi_s.rolling(200).mean().iloc[-1])
     hsi_sma50 = float(hsi_s.rolling(50).mean().iloc[-1])
@@ -841,7 +449,7 @@ def build_macro_header(close_df, trade_date, sector_states, intraday_meta):
             hscei_t = "企穩 50MA" if not hscei_weak else "弱於 50MA"
             hscei_line = f"｜{hscei_e} **國企 (2828.HK)** · {hscei_t}"
 
-    # 以恒指 20 日／60 日年化實際波動率取代已下架的 ^VHSI
+    # 恒指 20D/60D 年化波幅
     vol_line = ""
     rv_elevated = False
     rv_spike = False
@@ -856,12 +464,52 @@ def build_macro_header(close_df, trade_date, sector_states, intraday_meta):
         r_tag = "短波飆升⚠️" if rv_spike else "正常"
         vol_line = f"\n{v_emoji} **恒指 20D 波幅** `{rv20:.1f}%` · 20/60D比 `{rv_ratio:.2f}` ({r_tag})"
 
-    # 四檔動態倉位係數（最嚴格條件優先）
+    # P2: 人民幣匯率壓力 (USD/CNY > 50MA * 1.005 代表人幣貶值逆風)
+    fx_weak = False
+    fx_txt = ""
+    trade_dt = pd.Timestamp(trade_date)
+    if raw_usdcny is not None and len(raw_usdcny) >= 50:
+        if abs((trade_dt - raw_usdcny.index[-1]).days) <= 6:
+            fx_now = float(raw_usdcny.iloc[-1])
+            fx_sma50 = float(raw_usdcny.rolling(50).mean().iloc[-1])
+            fx_weak = fx_now > fx_sma50 * 1.005
+            fx_txt = f"人幣承壓🟠(`{fx_now:.2f}`)" if fx_weak else f"人幣平穩🟢(`{fx_now:.2f}`)"
+
+    # P2: 盈富 (2800.HK) 與 恒科 (3033.HK) IBD 25 日派發日計數（避開 ^HSI 成交量缺漏）
+    tracker_dist = (
+        count_ibd_distribution_days(close_df[TRACKER_FUND_ETF], vol_df[TRACKER_FUND_ETF])
+        if (TRACKER_FUND_ETF in close_df.columns and TRACKER_FUND_ETF in vol_df.columns)
+        else 0
+    )
+    tech_dist = (
+        count_ibd_distribution_days(close_df[HSTECH_BENCHMARK], vol_df[HSTECH_BENCHMARK])
+        if (HSTECH_BENCHMARK in close_df.columns and HSTECH_BENCHMARK in vol_df.columns)
+        else 0
+    )
+    heavy_dist_pressure = (tracker_dist >= 5) or (tech_dist >= 6)
+
+    # P2: 港股全市場內部廣度
+    breadth_line = ""
+    breadth_weak = False
+    if breadth_stats:
+        p50 = breadth_stats.get('pct_above_50', np.nan)
+        p200 = breadth_stats.get('pct_above_200', np.nan)
+        nh = breadth_stats.get('nh_cnt', 0)
+        nl = breadth_stats.get('nl_cnt', 0)
+        if np.isfinite(p50):
+            breadth_weak = p50 < 35.0
+            b_emoji = "🟢" if p50 >= 55 else ("🟡" if p50 >= 35 else "🔴")
+            p200_txt = f" · >200MA `{p200:.0f}%`" if np.isfinite(p200) else ""
+            dist_txt = f" · 派發日 盈富`{tracker_dist}`/恒科`{tech_dist}`"
+            fx_seg = f" · {fx_txt}" if fx_txt else ""
+            breadth_line = f"\n{b_emoji} **內部廣度** >50MA `{p50:.0f}%`{p200_txt} · 新高/低 `{nh}/{nl}`{dist_txt}{fx_seg}"
+
+    # 四檔動態倉位係數（結合恒指 / 恒科 / 國企 / 波幅 / 內部廣度 / 派發日 / 匯率）
     if not hsi_above_200:
         macro_mult = 0.25
         macro_tier_emoji, macro_tier_label = "🔴", "空頭警戒"
         macro_reason = "恒指跌破 200MA"
-    elif (not hsi_above_50) or rv_spike:
+    elif (not hsi_above_50) or rv_spike or (breadth_weak and fx_weak):
         macro_mult = 0.50
         macro_tier_emoji, macro_tier_label = "🟠", "中度警戒"
         reasons = []
@@ -869,8 +517,10 @@ def build_macro_header(close_df, trade_date, sector_states, intraday_meta):
             reasons.append("恒指破 50MA")
         if rv_spike:
             reasons.append("短波飆升")
+        if breadth_weak and fx_weak:
+            reasons.append("廣度弱+人幣承壓")
         macro_reason = " + ".join(reasons)
-    elif tech_weak or hscei_weak or rv_elevated:
+    elif tech_weak or hscei_weak or rv_elevated or heavy_dist_pressure or fx_weak or breadth_weak:
         macro_mult = 0.75
         macro_tier_emoji, macro_tier_label = "🟡", "輕度警戒"
         reasons = []
@@ -880,24 +530,36 @@ def build_macro_header(close_df, trade_date, sector_states, intraday_meta):
             reasons.append("國企弱於 50MA")
         if rv_elevated:
             reasons.append("波幅 ≥ 25%")
+        if heavy_dist_pressure:
+            reasons.append(f"派發日偏多({tracker_dist}/{tech_dist})")
+        if fx_weak:
+            reasons.append("人幣匯率承壓")
+        if breadth_weak:
+            reasons.append("廣度 < 35%")
         macro_reason = " + ".join(reasons)
     else:
         macro_mult = 1.00
         macro_tier_emoji, macro_tier_label = "🟢", "全多頭"
-        macro_reason = "大市健康"
+        macro_reason = "大市與廣度健康"
 
+    w_price, w_qual = get_regime_rs_weights(macro_mult)
     macro_risk = {
         'mult': macro_mult,
         'emoji': macro_tier_emoji,
         'label': macro_tier_label,
         'reason': macro_reason,
+        'w_price': w_price,
+        'w_qual': w_qual,
     }
-    sizing_line = f"\n{macro_tier_emoji} **倉位係數** `{macro_mult:g}x` · {macro_tier_label} ({macro_reason})"
+    sizing_line = (
+        f"\n{macro_tier_emoji} **倉位係數** `{macro_mult:g}x` · {macro_tier_label} ({macro_reason})"
+        f"\n⚙️ **方案C自適應**：`{int(round(w_price * 100))}%` SEPA動能 / `{int(round(w_qual * 100))}%` 高Sharpe品質+高息"
+    )
 
     leading_secs = sorted(
         [v for v in sector_states.values() if v['quadrant'] == 'Leading'],
         key=lambda x: x['ratio_z'],
-        reverse=True
+        reverse=True,
     )
     if leading_secs:
         lead_tags = " · ".join(f"`{s['name']}`" for s in leading_secs[:5])
@@ -905,14 +567,15 @@ def build_macro_header(close_df, trade_date, sector_states, intraday_meta):
     else:
         sector_line = "\n🔥 **領先板塊**：暫無（資金高度防守）"
 
+    sess_suffix = f" · {session_label}" if session_label else ""
     if intraday_meta.get('is_intraday_bar'):
-        title_line = f"### ⚡ 港股盤中環境濾網｜{trade_date}（香港 {intraday_meta['hkt_time']}）"
+        title_line = f"### ⚡ 港股盤中環境濾網｜{trade_date}（香港 {intraday_meta['hkt_time']}{sess_suffix}）"
         intraday_note = (
-            f"\n-# 📊 已扣除午休並按 {intraday_meta['vol_progress_pct']}% 進度換算全日預估量"
+            f"\n-# 📊 已扣除午休並按港股 U 型曲線（{intraday_meta['vol_progress_pct']}% 進度）換算預估量"
             f"（盤中僅供參考，唔會覆寫正式收市歷史排名）"
         )
     else:
-        title_line = f"### 📡 港股環境濾網｜{trade_date}"
+        title_line = f"### 📡 港股環境濾網｜{trade_date}{sess_suffix}"
         intraday_note = ""
 
     header = (
@@ -920,6 +583,7 @@ def build_macro_header(close_df, trade_date, sector_states, intraday_meta):
         f"{hsi_emoji} **恒生指數 (^HSI)** `{hsi_now:,.0f}` (`{hsi_chg:+.1f}%`) · {hsi_state}"
         f"{tech_line}{hscei_line}"
         f"{vol_line}"
+        f"{breadth_line}"
         f"{sizing_line}"
         f"{sector_line}"
         f"{intraday_note}"
@@ -928,24 +592,27 @@ def build_macro_header(close_df, trade_date, sector_states, intraday_meta):
 
 
 # ==========================================
-# 6. 經典 IBD 3M–12M RS（63 日下行波動率）、防橫盤、止跌派發、業績避雷與三榜分流
+# 4. 港股方案 C 機構級選股核心流程（P0 + P1 + P2 全整合）
 # ==========================================
-def run_stock_screener(prev_history=None):
+def run_stock_screener(prev_history=None, session_label="", skip_fundamentals=False):
     universe, ticker_sector_map, ticker_name_map = fetch_hk_stock_universe()
-    macro_tickers = [BENCHMARK, HSTECH_BENCHMARK, HSCEI_BENCHMARK]
+    macro_tickers = [BENCHMARK, TRACKER_FUND_ETF, HSTECH_BENCHMARK, HSCEI_BENCHMARK, USDCNY_FX_TICKER]
     all_symbols = sorted(set(universe + macro_tickers))
 
-    close_raw, high_raw, low_raw, vol_raw = download_ohlcv_in_batches(
+    open_raw, close_raw, high_raw, low_raw, vol_raw = download_ohlcv_in_batches(
         all_symbols,
         batch_size=DOWNLOAD_BATCH_SIZE,
         sleep_sec=DOWNLOAD_BATCH_SLEEP,
-        lookback_days=DOWNLOAD_LOOKBACK_DAYS
+        lookback_days=DOWNLOAD_LOOKBACK_DAYS,
     )
 
     if BENCHMARK not in close_raw.columns or close_raw[BENCHMARK].dropna().empty:
         raise ValueError(f"❌ 無法取得基準 {BENCHMARK} 數據。")
 
+    raw_usdcny = close_raw[USDCNY_FX_TICKER].dropna() if USDCNY_FX_TICKER in close_raw.columns else pd.Series(dtype=float)
+
     hsi_dates = close_raw[BENCHMARK].dropna().index
+    open_df = open_raw.reindex(hsi_dates).ffill(limit=2)
     close_df = close_raw.reindex(hsi_dates).ffill(limit=2)
     high_df = high_raw.reindex(hsi_dates).ffill(limit=2)
     low_df = low_raw.reindex(hsi_dates).ffill(limit=2)
@@ -954,7 +621,7 @@ def run_stock_screener(prev_history=None):
     if len(close_df) < 253:
         raise ValueError(f"❌ 恒指數據不足 253 個交易日（目前僅 {len(close_df)} 筆），無法計算完整 12M RS。")
 
-    # 港股盤中自動偵測與全日預估量換算（早市 09:30–12:00 150分 ＋ 午休 12:00–13:00 ＋ 午市 13:00–16:00 180分 ＝ 330分）
+    # 港股盤中自動偵測與 U 型曲線預估量（保留原始 vol_df，絕不污染 20 日均量基準）
     hkt_now = datetime.now(ZoneInfo("Asia/Hong_Kong"))
     hkt_min = hkt_now.hour * 60 + hkt_now.minute
     is_intraday_bar = (
@@ -962,124 +629,107 @@ def run_stock_screener(prev_history=None):
         and (9 * 60 + 30) <= hkt_min < (16 * 60)
         and hsi_dates[-1].date() == hkt_now.date()
     )
+    vol_proj_df = vol_df.copy()
     vol_progress_pct = None
     if is_intraday_bar:
-        if hkt_min < 12 * 60:
-            elapsed_min = max(hkt_min - (9 * 60 + 30), 0)
-        elif hkt_min < 13 * 60:
-            elapsed_min = 150
-        else:
-            elapsed_min = 150 + min(hkt_min - (13 * 60), 180)
-        elapsed_frac = max(elapsed_min / 330.0, 0.08)
-        vol_progress = min(elapsed_frac ** 0.78, 1.0)
-        vol_df.iloc[-1] = vol_df.iloc[-1] / vol_progress
+        vol_progress = max(compute_hk_intraday_vol_progress(hkt_min), 0.06)
+        vol_proj_df.iloc[-1] = vol_df.iloc[-1] / vol_progress
         vol_progress_pct = int(round(vol_progress * 100))
-        print(f"⚡ 盤中模式（香港 {hkt_now.strftime('%H:%M %Z')}）：已扣除午休並按 {vol_progress_pct}% 進度換算全日預估量")
+        print(f"⚡ 盤中模式（香港 {hkt_now.strftime('%H:%M %Z')}）：已扣除午休並按港股 U 型曲線 {vol_progress_pct}% 換算預估量")
 
     intraday_meta = {
         'is_intraday_bar': is_intraday_bar,
         'hkt_time': hkt_now.strftime('%H:%M %Z'),
         'vol_progress_pct': vol_progress_pct,
+        'session_label': session_label,
     }
 
     trade_date = hsi_dates[-1].strftime('%Y-%m-%d')
     retention_idx = max(0, len(hsi_dates) - HISTORY_RETENTION_TRADING_DAYS)
     retention_cutoff_date = hsi_dates[retention_idx].strftime('%Y-%m-%d')
 
-    sector_idx_df = build_synthetic_sector_indices(close_df, ticker_sector_map)
+    # 11 大港股穩健合成板塊指數、RRG 與內部廣度
+    sector_idx_df = build_robust_sector_indices(close_df, ticker_sector_map)
     sector_states = calc_sector_rrg_states(close_df, sector_idx_df)
+    breadth_stats = compute_internal_breadth(close_df, high_df, low_df, universe)
+
     macro_header, macro_risk = build_macro_header(
-        close_df, trade_date, sector_states, intraday_meta
+        close_df,
+        vol_df,
+        raw_usdcny,
+        trade_date,
+        sector_states,
+        breadth_stats,
+        intraday_meta,
+        session_label=session_label,
     )
     macro_mult = float(macro_risk['mult'])
 
+    # P0 修正版實盤績效追蹤（含 20bps 港股印花稅+滑點）+ P2 近 15 日主買持倉警示
     perf_summary = calc_recent_buy_performance(
-        prev_history or {}, close_df, low_df, hsi_dates, trade_date
+        prev_history or {}, open_df, high_df, low_df, close_df, hsi_dates, trade_date
     )
+    exit_alerts = build_exit_alerts(
+        prev_history or {},
+        close_df,
+        low_df,
+        vol_proj_df,
+        hsi_dates,
+        trade_date,
+        ticker_name_map=ticker_name_map,
+    )
+    prev_buy_tickers = get_previous_buy_tickers(prev_history or {}, trade_date)
 
-    # 計算多週期回報與 63 日（1 季）下行波動率（Downside Deviation，下限 1.2%，只罰下跌日）
+    # P1: 計算港股方案 C 橫截面 Z-Score RS + 殘差動能 + FIP + Clenow R^2 + Beta
     daily_ret = close_df.pct_change(1, fill_method=None)
-    neg_daily_ret = daily_ret.clip(upper=0.0)
-    downside_vol_63d = (
-        np.sqrt((neg_daily_ret ** 2).rolling(RS_VOL_WINDOW, min_periods=30).mean().iloc[-1]) * 100.0
-    ).clip(lower=RS_VOL_FLOOR_PCT)
+    rs_df = compute_scheme_c_rs(close_df, daily_ret, universe, macro_mult=macro_mult, benchmark=BENCHMARK)
+    if rs_df.empty:
+        raise ValueError("❌ 錯誤：無法計算任何有效個股嘅 RS 分數，請檢查行情數據源。")
 
     r_1m = close_df.pct_change(21, fill_method=None).iloc[-1]
     r_3m = close_df.pct_change(63, fill_method=None).iloc[-1]
-    r_6m = close_df.pct_change(126, fill_method=None).iloc[-1]
-    r_9m = close_df.pct_change(189, fill_method=None).iloc[-1]
-    r_12m = close_df.pct_change(252, fill_method=None).iloc[-1]
-
     sec_r_1m = sector_idx_df.pct_change(21, fill_method=None).iloc[-1] if not sector_idx_df.empty else pd.Series(dtype=float)
     sec_r_3m = sector_idx_df.pct_change(63, fill_method=None).iloc[-1] if not sector_idx_df.empty else pd.Series(dtype=float)
-
     hsi_1m = float(r_1m[BENCHMARK]) if pd.notna(r_1m[BENCHMARK]) else 0.0
-    hsi_3m = float(r_3m[BENCHMARK]) if pd.notna(r_3m[BENCHMARK]) else 0.0
-    hsi_6m = float(r_6m[BENCHMARK]) if pd.notna(r_6m[BENCHMARK]) else hsi_3m
-    hsi_9m = float(r_9m[BENCHMARK]) if pd.notna(r_9m[BENCHMARK]) else hsi_6m
-    hsi_12m = float(r_12m[BENCHMARK]) if pd.notna(r_12m[BENCHMARK]) else hsi_9m
 
-    # Step A：對全體有效股票計算經典 IBD 3M–12M 權重 ÷ 63 日下行波動率（下限 1.2%），映射為 1–99 評分
-    raw_rs_map = {}
-    for t in universe:
-        if t not in close_df.columns or pd.isna(close_df[t].iloc[-1]):
-            continue
-        if pd.isna(r_3m.get(t)):
-            continue
-        vol_val = downside_vol_63d.get(t)
-        if pd.isna(vol_val) or not np.isfinite(vol_val) or float(vol_val) <= 0:
-            continue
+    # 計算大市 5D/20D 成交量縮放比（優先用盈富基金 2800.HK，剔除港股聖誕/春節假前全市場縮量誤判 VCP）
+    mkt_vol_ratio_5_20 = 1.0
+    for vol_ref in (TRACKER_FUND_ETF, BENCHMARK):
+        if vol_ref in vol_df.columns:
+            ref_v = vol_df[vol_ref].dropna()
+            ref_comp = ref_v.iloc[:-1] if (is_intraday_bar and len(ref_v) > 25) else ref_v
+            if len(ref_comp) >= 20:
+                v5 = float(ref_comp.tail(5).mean())
+                v20 = float(ref_comp.tail(20).mean())
+                if v20 > 0 and v5 > 0:
+                    mkt_vol_ratio_5_20 = max(v5 / v20, 0.50)
+                    break
 
-        e3m = float((r_3m[t] - hsi_3m) * 100.0)
-        e6m = float((r_6m[t] - hsi_6m) * 100.0) if pd.notna(r_6m.get(t)) else e3m
-        e9m = float((r_9m[t] - hsi_9m) * 100.0) if pd.notna(r_9m.get(t)) else e6m
-        e12m = float((r_12m[t] - hsi_12m) * 100.0) if pd.notna(r_12m.get(t)) else e9m
-
-        weighted_excess = (
-            (e3m * RS_WEIGHT_3M)
-            + (e6m * RS_WEIGHT_6M)
-            + (e9m * RS_WEIGHT_9M)
-            + (e12m * RS_WEIGHT_12M)
-        )
-        score = weighted_excess / float(vol_val)
-        if np.isfinite(score):
-            raw_rs_map[t] = score
-
-    rs_series = pd.Series(raw_rs_map, dtype=float).replace([np.inf, -np.inf], np.nan).dropna()
-    if rs_series.empty:
-        raise ValueError("❌ 錯誤：無法計算任何有效個股嘅 RS 分數，請檢查行情數據源。")
-
-    n_valid = len(rs_series)
-    asc_rank = rs_series.rank(method='average', ascending=True)
-    rs_rating_map = (
-        (1 + (asc_rank - 1) / max(n_valid - 1, 1) * 98)
-        .round()
-        .clip(1, 99)
-        .astype(int)
-        .to_dict()
-    )
-
-    # Step B：逐檔執行趨勢模板、橫盤過濾、全買區止跌＋近3日派發日濾網、真縮量 VCP、真龍頭與 RS 45–79 潛伏分流
+    # Step B: 逐檔執行趨勢模板、橫盤過濾、ATR 標準化買點/派發、墓碑線攔截、相對 VCP、口袋支點與吸籌評分
     passed_candidates = []
     ma_filtered_cnt = 0
 
-    for t, raw_rs in rs_series.items():
-        rs_rating = rs_rating_map.get(t, 1)
+    for t, rs_row in rs_df.iterrows():
+        rs_rating = int(rs_row['rs_rating'])
         if rs_rating < EARLY_RS_MIN:
             continue
 
         c = close_df[t].dropna()
         if len(c) < 65:
             continue
+        o = open_df[t].reindex(c.index).ffill()
         h = high_df[t].reindex(c.index).ffill()
         l = low_df[t].reindex(c.index).ffill()
-        v = vol_df[t].reindex(c.index).fillna(0.0)
+        v_raw = vol_df[t].reindex(c.index).fillna(0.0)
+        v_proj = vol_proj_df[t].reindex(c.index).fillna(0.0)
 
         price = float(c.iloc[-1])
+        open_px = float(o.iloc[-1]) if pd.notna(o.iloc[-1]) else price
         if not np.isfinite(price) or price < MIN_PRICE:
             continue
 
-        avg_vol_20 = float(v.tail(20).mean())
+        # P0 修復：20 日基準均量嚴格取前 20 個已完成交易日
+        avg_vol_20 = float(v_raw.iloc[-21:-1].mean()) if len(v_raw) >= 21 else float(v_raw.tail(20).mean())
         avg_dollar_vol = price * avg_vol_20
         if avg_dollar_vol < MIN_AVG_DOLLAR_VOL:
             continue
@@ -1091,7 +741,7 @@ def run_stock_screener(prev_history=None):
             if len(ema21_series) > EARLY_EMA21_SLOPE_DAYS
             else ema21
         )
-        if pd.isna(ema21) or not np.isfinite(ema21) or pd.isna(ema21_prev) or not np.isfinite(ema21_prev):
+        if not (np.isfinite(ema21) and np.isfinite(ema21_prev) and ema21 > 0):
             continue
         ema21_rising_or_flat = ema21 >= ema21_prev
 
@@ -1106,23 +756,22 @@ def run_stock_screener(prev_history=None):
 
         high_52w = float(h.tail(252).max())
         low_52w = float(l.tail(252).min())
-        if pd.isna(high_52w) or pd.isna(low_52w) or high_52w <= 0 or low_52w <= 0:
+        if not (np.isfinite(high_52w) and np.isfinite(low_52w) and high_52w > 0 and low_52w > 0):
             continue
 
         dist_high_pct = (high_52w - price) / high_52w * 100.0
         above_low_pct = (price - low_52w) / low_52w * 100.0
 
-        # 14 日 Wilder ATR 與四檔大市係數聯動 1% 單筆風險倉位
         prev_c = c.shift(1)
         tr = pd.concat([h - l, (h - prev_c).abs(), (l - prev_c).abs()], axis=1).max(axis=1)
-        atr_val = tr.ewm(alpha=1 / ATR_PERIOD, min_periods=ATR_PERIOD, adjust=False).mean().iloc[-1]
-        if pd.isna(atr_val) or not np.isfinite(atr_val):
+        atr_series = tr.ewm(alpha=1 / ATR_PERIOD, min_periods=ATR_PERIOD, adjust=False).mean()
+        atr_val = atr_series.iloc[-2] if (is_intraday_bar and len(atr_series) > ATR_PERIOD + 2) else atr_series.iloc[-1]
+        if pd.isna(atr_val) or not np.isfinite(atr_val) or float(atr_val) <= 0:
             continue
 
         atr_14 = float(atr_val)
-        atr_pct = (atr_14 / price * 100.0) if price > 0 else 0.0
+        atr_pct = atr_14 / price * 100.0
 
-        # 橫盤過濾（M&A / 私有化死水過濾）：盤中自動用已完成日 K，避免半截 K 線誤殺
         bar_range_pct = ((h - l) / c).replace([np.inf, -np.inf], np.nan)
         completed_ranges = bar_range_pct.iloc[:-1] if (is_intraday_bar and len(bar_range_pct) > 25) else bar_range_pct
         avg_range_10d_pct = float(completed_ranges.tail(10).mean() * 100.0) if not completed_ranges.tail(10).dropna().empty else 0.0
@@ -1134,50 +783,120 @@ def run_stock_screener(prev_history=None):
             ma_filtered_cnt += 1
             continue
 
-        stop_price = max(price - ATR_MULTIPLIER * atr_14, 0.0)
-        stop_pct = ((price - stop_price) / price * 100.0) if price > 0 else 8.0
-
+        # P2: 結構 + ATR 混合止損與風險倉位
+        stop_price, stop_pct = compute_hybrid_stop(price, atr_14, l)
         base_pos = min((RISK_PER_TRADE_PCT / max(stop_pct, 1.5)) * 100.0, MAX_SINGLE_POS_PCT)
         pos_size = base_pos * macro_mult
 
-        ext_ema21_pct = ((price - ema21) / ema21 * 100.0) if ema21 > 0 else 0.0
-        rel_vol = float(v.iloc[-1] / avg_vol_20) if avg_vol_20 > 0 else 1.0
+        # P1: ATR 標準化乖離距離
+        ext_ema21_pct = (price - ema21) / ema21 * 100.0
+        ext_ema21_atr = (price - ema21) / atr_14
+        rel_vol = float(v_proj.iloc[-1] / avg_vol_20) if avg_vol_20 > 0 else 1.0
 
-        # VCP 縮量比與波幅收斂比：盤中統一使用已完成日 K
-        completed_vol = v.iloc[:-1] if (is_intraday_bar and len(v) > 25) else v
+        # P1: 相對大市縮量 VCP + 布林帶寬分位 + Higher Lows
+        completed_vol = v_raw.iloc[:-1] if (is_intraday_bar and len(v_raw) > 25) else v_raw
         vcp_vol_5 = float(completed_vol.tail(5).mean())
         vcp_vol_20 = float(completed_vol.tail(20).mean())
         vol_dry_ratio = float(vcp_vol_5 / vcp_vol_20) if vcp_vol_20 > 0 else 1.0
+        rel_vol_dry_ratio = vol_dry_ratio / mkt_vol_ratio_5_20
 
         range_5d = completed_ranges.tail(5).mean()
+        range_10d = completed_ranges.tail(10).mean()
         range_20d = completed_ranges.tail(20).mean()
-        vcp_ratio = float(range_5d / range_20d) if pd.notna(range_5d) and pd.notna(range_20d) and range_20d > 0 else 1.0
+        vcp_ratio = float(range_5d / range_20d) if (pd.notna(range_5d) and pd.notna(range_20d) and range_20d > 0) else 1.0
+        is_contracting = pd.notna(range_5d) and pd.notna(range_10d) and (range_5d <= range_10d * 1.02)
+
+        bb_ma = c.rolling(20).mean()
+        bb_std = c.rolling(20).std()
+        bb_width = ((4.0 * bb_std) / bb_ma).replace([np.inf, -np.inf], np.nan).dropna()
+        bbw_pctile = float((bb_width.tail(60) <= bb_width.iloc[-1]).mean()) if len(bb_width) >= 20 else 0.5
+
+        low_5d = float(l.tail(5).min())
+        low_20d = float(l.tail(20).min())
+        higher_low_ok = (low_5d >= low_20d * 0.99) if low_20d > 0 else True
+
+        is_vcp = (
+            vcp_ratio <= VCP_RANGE_RATIO_MAX
+            and rel_vol_dry_ratio <= VCP_REL_VOL_DRY_MAX
+            and dist_high_pct <= VCP_MAX_DIST_HIGH_PCT
+            and higher_low_ok
+            and (bbw_pctile <= VCP_BBW_PCTILE_MAX or is_contracting)
+        )
+
+        # P1: 50 日上漲/下跌成交額比（Up/Down Volume Ratio 機構吸籌驗證）
+        ret_1d_s = c.pct_change(1, fill_method=None)
+        dollar_v_s = c * v_raw
+        up_dv_50 = float(dollar_v_s.tail(50)[ret_1d_s.tail(50) > 0].sum())
+        dn_dv_50 = float(dollar_v_s.tail(50)[ret_1d_s.tail(50) < 0].sum())
+        ud_vol_ratio = (up_dv_50 / dn_dv_50) if dn_dv_50 > 0 else (2.0 if up_dv_50 > 0 else 1.0)
+        has_accumulation = ud_vol_ratio >= UD_VOL_RATIO_ACCUM
 
         raw_chg = daily_ret[t].iloc[-1] if t in daily_ret.columns else np.nan
         chg_1d_pct = float(raw_chg * 100.0) if pd.notna(raw_chg) and np.isfinite(raw_chg) else 0.0
 
-        # 當日收盤位置比率（衡量下影線支撐）、當日止跌濾網與近 3 日重度機構派發日偵測
+        # P0 修復：收盤位置 + 墓碑線攔截 + ATR 標準化派發日
         day_high = float(h.iloc[-1])
         day_low = float(l.iloc[-1])
         day_range = day_high - day_low
         close_pos = ((price - day_low) / day_range) if day_range > 0 else 0.5
 
+        is_churning_reversal = (
+            (rel_vol >= CHURNING_MIN_REL_VOL)
+            and (close_pos <= CHURNING_MAX_CLOSE_POS)
+            and ((price < open_px) or (chg_1d_pct < 0.5))
+        )
         no_heavy_sell = (chg_1d_pct >= 0.0) or (rel_vol <= PULLBACK_MAX_DOWN_VOL)
         has_lower_wick_support = (day_range > 0) and (close_pos >= PULLBACK_MIN_CLOSE_POS)
-        is_stabilized = no_heavy_sell or has_lower_wick_support
+        is_stabilized = (not is_churning_reversal) and (no_heavy_sell or has_lower_wick_support)
 
-        ret_pct_series = c.pct_change(1, fill_method=None) * 100.0
-        vol_20_series = v.rolling(20, min_periods=10).mean()
+        eval_slice = slice(None, -1) if (is_intraday_bar and len(c) > 25) else slice(None)
+        c_eval = c.iloc[eval_slice]
+        h_eval = h.iloc[eval_slice]
+        l_eval = l.iloc[eval_slice]
+        v_eval = v_raw.iloc[eval_slice]
+        atr_pct_eval = (atr_series.reindex(c_eval.index) / c_eval * 100.0).replace([np.inf, -np.inf], np.nan)
+        ret_pct_eval = c_eval.pct_change(1, fill_method=None) * 100.0
+        prior_v20_eval = v_eval.shift(1).rolling(20, min_periods=10).mean()
+        range_eval = (h_eval - l_eval).replace(0.0, np.nan)
+        cpos_eval = ((c_eval - l_eval) / range_eval).fillna(0.5)
+
         dist_day_flags = (
-            (ret_pct_series <= DIST_DAY_DROP_PCT)
-            & (vol_20_series > 0)
-            & ((v / vol_20_series) >= DIST_DAY_VOL_RATIO)
+            (ret_pct_eval <= -(DIST_DAY_ATR_MULT * atr_pct_eval))
+            & (prior_v20_eval > 0)
+            & ((v_eval / prior_v20_eval) >= DIST_DAY_VOL_RATIO)
+            & (cpos_eval <= DIST_DAY_MAX_CLOSE_POS)
         )
         has_recent_dist_day = bool(dist_day_flags.tail(DIST_DAY_LOOKBACK).any())
 
-        # 中文簡稱、主題標籤與 Top-Down 板塊聯動加減分
+        # Pocket Pivot（口袋支點）
+        prior_10_ret = ret_1d_s.iloc[-11:-1]
+        prior_10_vol = v_raw.iloc[-11:-1]
+        down_vols_10 = prior_10_vol[prior_10_ret < 0]
+        max_down_vol_10 = float(down_vols_10.max()) if not down_vols_10.empty else 0.0
+        is_pocket_pivot = (
+            chg_1d_pct > 0.0
+            and price >= open_px
+            and close_pos >= PULLBACK_MIN_CLOSE_POS
+            and max_down_vol_10 > 0
+            and float(v_proj.iloc[-1]) > max_down_vol_10
+        )
+
+        # Donchian 20D 真箱體突破 + 強陽線確認
+        prior_20d_high = float(h.iloc[-21:-1].max()) if len(h) >= 21 else high_52w
+        is_true_breakout = (
+            (price >= prior_20d_high * 0.995 or dist_high_pct <= 4.0)
+            and rel_vol >= 1.25
+            and chg_1d_pct > 0.0
+            and price >= open_px
+            and close_pos >= BREAKOUT_MIN_CLOSE_POS
+        )
+
+        # 中文簡稱、主題價值鏈與 11 大板塊聯動
         stock_name = ticker_name_map.get(t, "")
-        theme_tag = CUSTOM_HK_STOCKS[t][1] if t in CUSTOM_HK_STOCKS else ""
+        thematic_meta = get_thematic_meta(t)
+        theme_tag = thematic_meta['theme'] if thematic_meta else ""
+        chain_stage = thematic_meta['stage'] if thematic_meta else ""
+
         sec_code = ticker_sector_map.get(t)
         sec_info = sector_states.get(sec_code) if sec_code else None
         if sec_info:
@@ -1189,9 +908,9 @@ def run_stock_screener(prev_history=None):
             sector_label = "其他行業"
             sector_bonus = 0.0
 
-        # 真龍頭指標 1：RS Line 創 52 週新高偵測（個股收市價 ÷ 恒指收市價）
+        # 真龍頭指標 1：RS Line 52 週新高（相對 ^HSI）
         rs_line_tag = ""
-        rs_line_bonus = 0.0
+        rs_line_pts = 0.0
         hsi_aligned = close_df[BENCHMARK].reindex(c.index).ffill()
         rs_line = (c / hsi_aligned).replace([np.inf, -np.inf], np.nan).dropna()
         if len(rs_line) >= 120:
@@ -1202,14 +921,14 @@ def run_stock_screener(prev_history=None):
                 if rs_now >= rs_52w_high * RS_LINE_HIGH_TOLERANCE:
                     if dist_high_pct >= RS_BLUE_DOT_MIN_DIST:
                         rs_line_tag = "🔵RS先行創高"
-                        rs_line_bonus = RS_BLUE_DOT_BONUS
+                        rs_line_pts = 4.5
                     else:
                         rs_line_tag = "⚡RS創年高"
-                        rs_line_bonus = RS_NEW_HIGH_BONUS
+                        rs_line_pts = 3.0
 
-        # 真龍頭指標 2：個股相對所屬板塊等權合成指數領跑驗證（1M & 3M 雙週期）
+        # 真龍頭指標 2：相對所屬合成板塊領跑驗證（1M & 3M）
         sector_alpha_tag = ""
-        sector_alpha_bonus = 0.0
+        sector_alpha_pts = 0.0
         if (
             sec_code
             and sec_code in sec_r_1m.index
@@ -1224,20 +943,32 @@ def run_stock_screener(prev_history=None):
             if np.isfinite(alpha_1m) and np.isfinite(alpha_3m):
                 if alpha_1m > 0 and alpha_3m > 0:
                     sector_alpha_tag = f"👑跑贏板塊(3M {alpha_3m:+.0f}%)"
-                    sector_alpha_bonus = SECTOR_LEADER_BONUS
+                    sector_alpha_pts = 3.5
                 elif alpha_1m < 0 and alpha_3m < 0:
                     sector_alpha_tag = f"🐢落後板塊(3M {alpha_3m:+.0f}%)"
-                    sector_alpha_bonus = SECTOR_LAGGARD_PENALTY
+                    sector_alpha_pts = -2.0
 
-        is_vcp = (
-            vcp_ratio <= VCP_RANGE_RATIO_MAX
-            and vol_dry_ratio <= VCP_VOL_RATIO_MAX
-            and dist_high_pct <= VCP_MAX_DIST_HIGH_PCT
+        style_tag = classify_style_tag(
+            atr_pct,
+            float(rs_row['price_mom_z']),
+            float(rs_row['quality_trend_z']),
+            float(rs_row['clenow_r2']),
         )
-        in_ema21_band = (BUY_ZONE_MIN_EXT <= ext_ema21_pct <= EMA21_PULLBACK_MAX_EXT)
+        ipo_tag = "🆕次新" if bool(rs_row['is_ipo']) else ""
+        accum_tag = f"🏦吸籌({ud_vol_ratio:.1f}x)" if has_accumulation else ""
+
+        in_ema21_band = (
+            BUY_ZONE_MIN_ATR <= ext_ema21_atr <= EMA21_PULLBACK_MAX_ATR
+            and ext_ema21_pct >= BUY_ZONE_HARD_MIN_PCT
+        )
         is_ema21_pullback = in_ema21_band and is_stabilized and not has_recent_dist_day
 
-        # 路徑 A：RS 80+ 強勢龍頭主榜（Embed 1/3 buy 與 Embed 2/3 watch，維持標準多頭排列）
+        leadership_pts = float(np.clip(4.0 + sector_bonus + rs_line_pts + sector_alpha_pts, 0.0, 15.0))
+        continuity_bonus = HYSTERESIS_CONTINUITY_BONUS if t in prev_buy_tickers else 0.0
+
+        # ------------------------------------------
+        # 路徑 A：RS 80+ 強勢龍頭主榜（buy / watch）
+        # ------------------------------------------
         if rs_rating >= MIN_RS_RATING:
             if any(pd.isna(x) or not np.isfinite(x) for x in (sma50, sma150, sma200, sma200_prev20)):
                 continue
@@ -1248,61 +979,59 @@ def run_stock_screener(prev_history=None):
             if dist_high_pct > MAX_DIST_52W_HIGH_PCT or above_low_pct < MIN_ABOVE_52W_LOW_PCT:
                 continue
 
-            in_buy_zone = (BUY_ZONE_MIN_EXT <= ext_ema21_pct <= BUY_ZONE_MAX_EXT)
-            is_breakout = (dist_high_pct <= 4.0 and rel_vol >= 1.25 and chg_1d_pct > 0)
+            in_buy_zone = (
+                BUY_ZONE_MIN_ATR <= ext_ema21_atr <= BUY_ZONE_MAX_ATR
+                and BUY_ZONE_HARD_MIN_PCT <= ext_ema21_pct <= BUY_ZONE_HARD_MAX_PCT
+            )
+            watch_base_score = (
+                float(rs_rating) * 0.55
+                + leadership_pts * 1.1
+                + (3.0 if has_accumulation else 0.0)
+            )
 
             if in_buy_zone and is_stabilized and not has_recent_dist_day:
                 bucket = 'buy'
                 if is_vcp and is_ema21_pullback:
                     setup_tag = "💎VCP+EMA21共振"
-                    setup_bonus = 10.0
-                elif is_breakout:
-                    setup_tag = "🚀放量突破"
-                    setup_bonus = 8.0
+                    setup_pts = 15.0
+                elif is_true_breakout:
+                    setup_tag = "🚀放量真突破"
+                    setup_pts = 13.5
+                elif is_pocket_pivot:
+                    setup_tag = "⚡口袋支點"
+                    setup_pts = 13.0
                 elif is_vcp:
-                    setup_tag = "🎯VCP縮量緊湊"
-                    setup_bonus = 7.0
+                    setup_tag = "🎯VCP相對縮量"
+                    setup_pts = 12.0
                 elif is_ema21_pullback:
-                    if has_lower_wick_support and chg_1d_pct < 0:
-                        setup_tag = "🛡️回踩EMA21(下影線)"
-                    else:
-                        setup_tag = "🛡️回踩EMA21"
-                    setup_bonus = 6.0
+                    setup_tag = "🛡️回踩EMA21(下影線)" if (has_lower_wick_support and chg_1d_pct < 0) else "🛡️回踩EMA21"
+                    setup_pts = 11.0
                 else:
                     setup_tag = "✅健康趨勢區"
-                    setup_bonus = 3.0
+                    setup_pts = 7.5
 
-                tightness_score = max(0.0, 10.0 - abs(ext_ema21_pct - 2.0) * 1.2)
-                near_high_score = max(0.0, 10.0 - dist_high_pct * 0.5)
-                composite_score = (
-                    float(rs_rating)
-                    + tightness_score
-                    + near_high_score
-                    + setup_bonus
-                    + sector_bonus
-                    + rs_line_bonus
-                    + sector_alpha_bonus
-                )
+                atr_tight_pts = max(0.0, 6.0 - abs(ext_ema21_atr - 0.6) * 2.2)
+                accum_pts = 4.0 if has_accumulation else (2.0 if ud_vol_ratio >= 1.05 else 0.0)
+                tech_setup_pts = float(np.clip(setup_pts + atr_tight_pts + accum_pts, 0.0, 25.0))
+                pre_score = (float(rs_rating) * 0.40) + tech_setup_pts + leadership_pts + 10.0 + continuity_bonus
             else:
                 bucket = 'watch'
                 if in_buy_zone and has_recent_dist_day:
-                    setup_tag = "⚠️近3日放量派發(勿接刀)"
+                    setup_tag = "⚠️近3日ATR派發(勿接刀)"
+                elif in_buy_zone and is_churning_reversal:
+                    setup_tag = "⚠️放量衝高回落(出貨警訊)"
                 elif in_buy_zone and not is_stabilized:
                     setup_tag = "⚠️放量下跌(勿接刀)"
-                elif ext_ema21_pct > BUY_ZONE_MAX_EXT:
-                    setup_tag = "⚠️乖離偏高(等回踩)"
+                elif ext_ema21_atr > BUY_ZONE_MAX_ATR or ext_ema21_pct > BUY_ZONE_HARD_MAX_PCT:
+                    setup_tag = f"⚠️乖離偏高(+{ext_ema21_atr:.1f}ATR)"
                 else:
                     setup_tag = "⏳破EMA21觀察"
-                capped_raw_rs = min(max(float(raw_rs), -10.0), 15.0)
-                composite_score = (
-                    float(rs_rating)
-                    + (capped_raw_rs * 0.5)
-                    + (sector_bonus * 0.5)
-                    + rs_line_bonus
-                    + (sector_alpha_bonus * 0.5)
-                )
+                tech_setup_pts = 0.0
+                pre_score = watch_base_score + 5.0
 
-        # 路徑 B：RS 45–79 潛伏起漲／早期轉勢榜單（Embed 3/3 early：不限 50/200MA，企穩 EMA21 且轉平向上 + 1M 跑贏恒指 ≥ +3%）
+        # ------------------------------------------
+        # 路徑 B：RS 45–79 潛伏起漲／早期轉勢榜（early）
+        # ------------------------------------------
         else:
             if dist_high_pct > EARLY_MAX_DIST_HIGH_PCT or above_low_pct < EARLY_MIN_ABOVE_LOW_PCT:
                 continue
@@ -1313,7 +1042,10 @@ def run_stock_screener(prev_history=None):
             if not np.isfinite(excess_1m_pct) or excess_1m_pct < EARLY_MIN_EXCESS_1M_PCT:
                 continue
 
-            in_early_zone = (BUY_ZONE_MIN_EXT <= ext_ema21_pct <= EARLY_BUY_MAX_EXT)
+            in_early_zone = (
+                BUY_ZONE_MIN_ATR <= ext_ema21_atr <= EARLY_BUY_MAX_EXT_ATR
+                and BUY_ZONE_HARD_MIN_PCT <= ext_ema21_pct <= EARLY_BUY_MAX_EXT_PCT
+            )
             if not (in_early_zone and is_stabilized and not has_recent_dist_day):
                 continue
 
@@ -1323,70 +1055,83 @@ def run_stock_screener(prev_history=None):
 
             if is_vcp and is_ema21_pullback:
                 setup_tag = f"🌱起漲共振({low_prefix}1M+{excess_1m_pct:.0f}%)"
-                setup_bonus = 9.0
+                setup_pts = 14.0
+            elif is_pocket_pivot:
+                setup_tag = f"🌱口袋支點({low_prefix}1M+{excess_1m_pct:.0f}%)"
+                setup_pts = 13.0
             elif is_vcp:
                 setup_tag = f"🌱縮量蓄勢({low_prefix}1M+{excess_1m_pct:.0f}%)"
-                setup_bonus = 7.5
+                setup_pts = 12.0
             elif is_ema21_pullback:
                 tag_name = "低位轉勢" if below_sma50 else "回踩轉強"
                 setup_tag = f"🌱{tag_name}({low_prefix}1M+{excess_1m_pct:.0f}%)"
-                setup_bonus = 6.5
+                setup_pts = 10.5
             else:
                 tag_name = "低位轉勢" if below_sma50 else "動能抬頭"
                 setup_tag = f"🌱{tag_name}({low_prefix}1M+{excess_1m_pct:.0f}%)"
-                setup_bonus = 4.0
+                setup_pts = 8.0
 
-            momentum_lift = min(excess_1m_pct * 0.8, 12.0)
-            composite_score = (
-                (rs_rating * 0.55)
-                + momentum_lift
-                + setup_bonus
-                + sector_bonus
-                + rs_line_bonus
-                + sector_alpha_bonus
-            )
+            mom_lift = min(excess_1m_pct * 0.65, 10.0)
+            accum_pts = 3.0 if has_accumulation else 0.0
+            tech_setup_pts = float(np.clip(setup_pts + mom_lift * 0.6 + accum_pts, 0.0, 25.0))
+            watch_base_score = 0.0
+            pre_score = (float(rs_rating) * 0.35) + tech_setup_pts + leadership_pts + 10.0
 
-        passed_candidates.append({
-            'ticker': t,
-            'name': stock_name,
-            'price': price,
-            'chg_1d': chg_1d_pct,
-            'rs_rating': rs_rating,
-            'raw_rs': float(raw_rs),
-            'ext_ema21': ext_ema21_pct,
-            'dist_high': dist_high_pct,
-            'rel_vol': rel_vol,
-            'vol_dry_ratio': vol_dry_ratio,
-            'vcp_ratio': vcp_ratio,
-            'is_vcp_setup': bool(bucket in ('buy', 'early') and is_vcp),
-            'stop_price': stop_price,
-            'stop_pct': stop_pct,
-            'pos_size': pos_size,
-            'theme_tag': theme_tag,
-            'sector_name': sector_name,
-            'sector_label': sector_label,
-            'sector_bonus': sector_bonus,
-            'rs_line_tag': rs_line_tag,
-            'sector_alpha_tag': sector_alpha_tag,
-            'setup_tag': setup_tag,
-            'bucket': bucket,
-            'composite_score': composite_score,
-        })
+        passed_candidates.append(
+            {
+                'ticker': t,
+                'name': stock_name,
+                'price': price,
+                'chg_1d': chg_1d_pct,
+                'rs_rating': rs_rating,
+                'raw_rs': float(rs_row['raw_rs']),
+                'beta': float(rs_row['beta']),
+                'ext_ema21': ext_ema21_pct,
+                'ext_ema21_atr': ext_ema21_atr,
+                'dist_high': dist_high_pct,
+                'rel_vol': rel_vol,
+                'vol_dry_ratio': rel_vol_dry_ratio,
+                'vcp_ratio': vcp_ratio,
+                'ud_vol_ratio': ud_vol_ratio,
+                'is_vcp_setup': bool(bucket in ('buy', 'early') and is_vcp),
+                'stop_price': stop_price,
+                'stop_pct': stop_pct,
+                'pos_size': pos_size,
+                'theme_tag': theme_tag,
+                'chain_stage': chain_stage,
+                'second_order_tag': '',
+                'sector_code': sec_code or '',
+                'sector_name': sector_name,
+                'sector_label': sector_label,
+                'sector_bonus': sector_bonus,
+                'rs_line_tag': rs_line_tag,
+                'sector_alpha_tag': sector_alpha_tag,
+                'accum_tag': accum_tag,
+                'style_tag': style_tag,
+                'ipo_tag': ipo_tag,
+                'setup_tag': setup_tag,
+                'bucket': bucket,
+                'tech_setup_pts': tech_setup_pts,
+                'leadership_pts': leadership_pts,
+                'continuity_bonus': continuity_bonus,
+                'watch_base_score': watch_base_score,
+                'composite_score': pre_score,
+            }
+        )
 
     if ma_filtered_cnt > 0:
         print(f"🧹 橫盤死水過濾：已剔除 {ma_filtered_cnt} 檔極低波幅／橫盤標的")
 
-    # Step C：檢查候選名單業績日期（≤ 5 天內自動降級移入 watch 並補位，6–7 天保留並亮紅燈）
+    # P2: 識別熱門主線，自動標註 buy/early 二階受惠股
+    watch_all_rows = [r for r in passed_candidates if r['bucket'] == 'watch']
+    hot_themes = detect_hot_themes(watch_all_rows)
+    annotate_second_order_beneficiaries(passed_candidates, hot_themes)
+
+    # Step C: 併發抓取候選股基本面（成長/品質/高息/PEAD/紅旗）與香港交易日業績倒數
     df_all = pd.DataFrame(passed_candidates)
-    earnings_cache = {}
     buy_demoted_cnt = 0
     early_demoted_cnt = 0
-
-    def _lookup_earnings(sym):
-        if sym not in earnings_cache:
-            earnings_cache[sym] = get_earnings_warning(sym)
-            time.sleep(0.15)
-        return earnings_cache[sym]
+    corr_skipped_notes = []
 
     if df_all.empty:
         buy_df = pd.DataFrame()
@@ -1396,55 +1141,93 @@ def run_stock_screener(prev_history=None):
         buy_pool = (
             df_all[df_all['bucket'] == 'buy']
             .sort_values(by=['composite_score', 'rs_rating'], ascending=False)
-            .head(TOP_BUY_COUNT + EARNINGS_CANDIDATE_BUFFER)
+            .head(TOP_BUY_COUNT + BUY_CANDIDATE_BUFFER)
         )
         early_pool = (
             df_all[df_all['bucket'] == 'early']
             .sort_values(by=['composite_score', 'rs_rating'], ascending=False)
-            .head(TOP_EARLY_COUNT + EARNINGS_CANDIDATE_BUFFER)
+            .head(TOP_EARLY_COUNT + EARLY_CANDIDATE_BUFFER)
         )
         watch_pool = (
             df_all[df_all['bucket'] == 'watch']
             .sort_values(by=['composite_score', 'rs_rating'], ascending=False)
-            .head(TOP_WATCH_COUNT)
+            .head(TOP_WATCH_COUNT + WATCH_CANDIDATE_BUFFER)
         )
 
-        print("正在檢查候選榜單個股嘅近期業績避雷日期（香港時區，≤5日自動轉觀察）...")
-        demoted_watch_rows = []
+        shortlist_tickers = (
+            buy_pool['ticker'].tolist()
+            + early_pool['ticker'].tolist()
+            + watch_pool['ticker'].tolist()
+        )
+        if skip_fundamentals:
+            fund_map = {}
+        else:
+            print(f"🔎 正在併發抓取 {len(set(shortlist_tickers))} 檔港股候選基本面（成長/品質/股息/PEAD）與業績避雷...")
+            fund_map = fetch_fundamentals_batch(shortlist_tickers, macro_mult=macro_mult)
 
-        final_buy_rows = []
+        def _apply_fundamentals(row_dict):
+            f = fund_map.get(row_dict['ticker'], {})
+            row_dict['earnings_note'] = f.get('earnings_note', '')
+            row_dict['earnings_warn'] = bool(f.get('earnings_warn', False))
+            row_dict['earnings_trading_days'] = f.get('earnings_trading_days')
+            row_dict['fund_score'] = float(f.get('fund_score', 10.0))
+            row_dict['fund_summary'] = f.get('fund_summary', '')
+            row_dict['fund_red_flags'] = f.get('fund_red_flags', [])
+            return bool(f.get('earnings_demote', False))
+
+        demoted_watch_rows = []
+        enriched_buy_candidates = []
         for _, r in buy_pool.iterrows():
-            if len(final_buy_rows) >= TOP_BUY_COUNT:
-                break
             row_dict = r.to_dict()
-            note, is_warn, days_left = _lookup_earnings(row_dict['ticker'])
-            row_dict['earnings_note'] = note
-            row_dict['earnings_warn'] = is_warn
-            if days_left is not None and days_left <= EARNINGS_DEMOTE_DAYS:
+            is_demote = _apply_fundamentals(row_dict)
+            if is_demote:
+                tdays = row_dict['earnings_trading_days']
                 row_dict['bucket'] = 'watch'
                 row_dict['is_vcp_setup'] = False
-                row_dict['setup_tag'] = f"🚨業績避雷(剩{days_left}日)"
+                row_dict['setup_tag'] = f"🚨業績避雷(剩{tdays}交易日)"
+                row_dict['composite_score'] = row_dict['watch_base_score'] + (row_dict['fund_score'] * 0.5)
                 demoted_watch_rows.append(row_dict)
                 buy_demoted_cnt += 1
             else:
-                final_buy_rows.append(row_dict)
+                row_dict['composite_score'] = (
+                    (float(row_dict['rs_rating']) * 0.40)
+                    + float(row_dict['tech_setup_pts'])
+                    + float(row_dict['fund_score'])
+                    + float(row_dict['leadership_pts'])
+                    + float(row_dict['continuity_bonus'])
+                )
+                enriched_buy_candidates.append(row_dict)
 
-        final_early_rows = []
+        enriched_buy_candidates.sort(key=lambda x: (x['composite_score'], x['rs_rating']), reverse=True)
+
+        # P2: 相關性上限 (<= 0.75) + 單一板塊上限 (<= 3 檔) 根治內銀霸榜
+        final_buy_rows, corr_skipped_notes = select_diversified_top_buy(
+            enriched_buy_candidates,
+            daily_ret,
+            top_n=TOP_BUY_COUNT,
+            max_corr=MAX_PAIRWISE_CORR,
+            max_per_sector=MAX_SECTOR_IN_TOP_BUY,
+        )
+        if corr_skipped_notes:
+            print(f"🛡️ 組合風控去重：已跳過 {len(corr_skipped_notes)} 檔高相關／同板塊重複股：{', '.join(corr_skipped_notes[:6])}")
+
+        # early 業績避雷股直接濾除，不再污染 RS 80+ watch 榜
+        enriched_early_rows = []
         for _, r in early_pool.iterrows():
-            if len(final_early_rows) >= TOP_EARLY_COUNT:
-                break
             row_dict = r.to_dict()
-            note, is_warn, days_left = _lookup_earnings(row_dict['ticker'])
-            row_dict['earnings_note'] = note
-            row_dict['earnings_warn'] = is_warn
-            if days_left is not None and days_left <= EARNINGS_DEMOTE_DAYS:
-                row_dict['bucket'] = 'watch'
-                row_dict['is_vcp_setup'] = False
-                row_dict['setup_tag'] = f"🚨業績避雷(剩{days_left}日)"
-                demoted_watch_rows.append(row_dict)
+            is_demote = _apply_fundamentals(row_dict)
+            if is_demote:
                 early_demoted_cnt += 1
             else:
-                final_early_rows.append(row_dict)
+                row_dict['composite_score'] = (
+                    (float(row_dict['rs_rating']) * 0.35)
+                    + float(row_dict['tech_setup_pts'])
+                    + float(row_dict['fund_score'])
+                    + float(row_dict['leadership_pts'])
+                )
+                enriched_early_rows.append(row_dict)
+        enriched_early_rows.sort(key=lambda x: (x['composite_score'], x['rs_rating']), reverse=True)
+        final_early_rows = enriched_early_rows[:TOP_EARLY_COUNT]
 
         watch_rows_combined = list(demoted_watch_rows)
         seen_watch = {row['ticker'] for row in watch_rows_combined}
@@ -1452,9 +1235,8 @@ def run_stock_screener(prev_history=None):
             row_dict = r.to_dict()
             if row_dict['ticker'] in seen_watch:
                 continue
-            note, is_warn, _ = _lookup_earnings(row_dict['ticker'])
-            row_dict['earnings_note'] = note
-            row_dict['earnings_warn'] = is_warn
+            _apply_fundamentals(row_dict)
+            row_dict['composite_score'] = row_dict['watch_base_score'] + (row_dict['fund_score'] * 0.5)
             watch_rows_combined.append(row_dict)
             seen_watch.add(row_dict['ticker'])
 
@@ -1480,26 +1262,41 @@ def run_stock_screener(prev_history=None):
 
         earnings_demoted_cnt = buy_demoted_cnt + early_demoted_cnt
         if earnings_demoted_cnt > 0:
-            print(f"🚨 業績避雷降級：已將 {earnings_demoted_cnt} 檔 ≤{EARNINGS_DEMOTE_DAYS} 日業績股移入觀察榜並自動補位")
+            print(
+                f"🚨 業績避雷降級：已過濾 {earnings_demoted_cnt} 檔 ≤{EARNINGS_DEMOTE_TRADING_DAYS} 交易日業績股"
+                f"（主買轉觀察 {buy_demoted_cnt}｜潛伏濾除 {early_demoted_cnt}）"
+            )
 
     earnings_demoted_cnt = buy_demoted_cnt + early_demoted_cnt
     funnel_stats = {
-        'universe_cnt': n_valid,
+        'universe_cnt': len(rs_df),
         'trend_cnt': len(df_all),
         'buy_cnt': max(0, int((df_all['bucket'] == 'buy').sum()) - buy_demoted_cnt) if not df_all.empty else 0,
-        'watch_cnt': (int((df_all['bucket'] == 'watch').sum()) + earnings_demoted_cnt) if not df_all.empty else 0,
+        'watch_cnt': (int((df_all['bucket'] == 'watch').sum()) + buy_demoted_cnt) if not df_all.empty else 0,
         'early_cnt': max(0, int((df_all['bucket'] == 'early').sum()) - early_demoted_cnt) if not df_all.empty else 0,
         'ma_filtered_cnt': ma_filtered_cnt,
         'earnings_demoted_cnt': earnings_demoted_cnt,
+        'corr_skipped_cnt': len(corr_skipped_notes),
+        'corr_skipped_preview': ", ".join(corr_skipped_notes[:3]),
+        'hot_themes': sorted(hot_themes),
     }
     return (
-        buy_df, watch_df, early_df, macro_header, macro_risk, trade_date,
-        funnel_stats, intraday_meta, perf_summary, retention_cutoff_date
+        buy_df,
+        watch_df,
+        early_df,
+        macro_header,
+        macro_risk,
+        trade_date,
+        funnel_stats,
+        intraday_meta,
+        perf_summary,
+        exit_alerts,
+        retention_cutoff_date,
     )
 
 
 # ==========================================
-# 7. 手機精簡卡片排版、板塊分佈摘要、自動拆分防爆字與 Discord 推送
+# 5. 手機精簡卡片排版、防爆字拆分與 Discord 推送
 # ==========================================
 def format_futu_link(ticker, stock_name=""):
     """將港股代號轉成富途牛牛直開行情超連結（5 位數補零，如 00700-HK）"""
@@ -1510,7 +1307,6 @@ def format_futu_link(ticker, stock_name=""):
 
 
 def format_sector_distribution(df):
-    """統計榜單內嘅板塊佔比，讓集中度一目了然（唔強制限制名額）"""
     if df.empty or 'sector_name' not in df.columns:
         return ""
     counts = df['sector_name'].fillna('其他').value_counts()
@@ -1519,7 +1315,6 @@ def format_sector_distribution(df):
 
 
 def resolve_history_badge(past_recs, current_bucket, current_rank):
-    """精準區分同榜排名升降與跨榜晉級／轉移，避免潛伏升主買卻顯示 ▼ 誤導"""
     if not past_recs:
         return "🆕"
 
@@ -1576,45 +1371,63 @@ def build_stock_card_list(df, prev_history, trade_date, list_style='buy', is_int
             lead_emoji = "🟡"
 
         earn_str = f" · {row['earnings_note']}" if row.get('earnings_note') else ""
+        style_tag = row.get('style_tag', '')
+        ipo_str = f" {row['ipo_tag']}" if row.get('ipo_tag') else ""
 
         bonus_val = float(row.get('sector_bonus', 0.0))
         bonus_txt = f" {bonus_val:+.0f}分" if bonus_val != 0 else ""
         sec_str = f"{row.get('sector_label', '其他行業')}{bonus_txt}"
         theme_tag = row.get('theme_tag', '')
-        tag_prefix = f"🏷️{theme_tag}｜" if theme_tag else "板塊："
+        stage = row.get('chain_stage', '')
+        theme_disp = f"{theme_tag}·{stage}" if (theme_tag and stage) else theme_tag
+        tag_prefix = f"🏷️{theme_disp}｜" if theme_disp else "板塊："
+        second_order = f" · {row['second_order_tag']}" if row.get('second_order_tag') else ""
 
         line_1 = (
             f"{lead_emoji} **#{rank:02d}** {format_futu_link(t, stock_name)} "
-            f"`HK${row['price']:.2f}` ({row['chg_1d']:+.1f}%) `RS {int(row['rs_rating']):02d}` {badge_hist}"
+            f"`HK${row['price']:.2f}` ({row['chg_1d']:+.1f}%) `RS {int(row['rs_rating']):02d}` "
+            f"{style_tag}{ipo_str} {badge_hist}"
         )
-        line_2 = f"-#  {tag_prefix}{sec_str}"
+        line_2 = f"-#  {tag_prefix}{sec_str}{second_order}"
 
         leader_parts = [
-            tag for tag in (row.get('rs_line_tag', ''), row.get('sector_alpha_tag', ''))
+            tag for tag in (
+                row.get('rs_line_tag', ''),
+                row.get('sector_alpha_tag', ''),
+                row.get('accum_tag', ''),
+            )
             if tag
         ]
         line_leader = f"-#  {' · '.join(leader_parts)}" if leader_parts else ""
 
+        atr_ext = float(row.get('ext_ema21_atr', 0.0))
         if row.get('is_vcp_setup'):
             line_3 = (
-                f"-#  {row['setup_tag']} · EMA21 {row['ext_ema21']:+.1f}% · "
-                f"年高 -{row['dist_high']:.0f}% · 5D量 {row['vol_dry_ratio']:.2f}x"
+                f"-#  {row['setup_tag']} · EMA21 {row['ext_ema21']:+.1f}% ({atr_ext:+.1f}ATR) · "
+                f"年高 -{row['dist_high']:.0f}% · 相對縮量 {row['vol_dry_ratio']:.2f}x"
             )
         else:
             line_3 = (
-                f"-#  {row['setup_tag']} · EMA21 {row['ext_ema21']:+.1f}% · "
-                f"年高 -{row['dist_high']:.1f}% · {vol_label} {row['rel_vol']:.1f}x"
+                f"-#  {row['setup_tag']} · EMA21 {row['ext_ema21']:+.1f}% ({atr_ext:+.1f}ATR) · "
+                f"年高 -{row['dist_high']:.0f}% · {vol_label} {row['rel_vol']:.1f}x"
             )
 
+        fund_str = row.get('fund_summary', '')
+        line_fund = f"-#  💼 {fund_str}" if fund_str else ""
+
+        beta_val = float(row.get('beta', 1.0))
         line_4 = (
             f"-#  止損 HK${row['stop_price']:.2f} (-{row['stop_pct']:.1f}%) · "
-            f"1%風險倉 {row['pos_size']:.1f}%{earn_str}"
+            f"1%風險倉 {row['pos_size']:.1f}% · β {beta_val:.2f}{earn_str}"
         )
 
         card_lines = [line_1, line_2]
         if line_leader:
             card_lines.append(line_leader)
-        card_lines.extend([line_3, line_4])
+        card_lines.append(line_3)
+        if line_fund:
+            card_lines.append(line_fund)
+        card_lines.append(line_4)
         cards.append("\n".join(card_lines))
 
     return cards
@@ -1623,7 +1436,6 @@ def build_stock_card_list(df, prev_history, trade_date, list_style='buy', is_int
 def build_split_embeds(
     base_label, base_title, prefix_text, cards, color, suffix_text="", footer=None, timestamp=None
 ):
-    """按完整卡片邊界自動拆分超過 3950 字元嘅 Embed，杜絕 Discord 4096 字元 400 報錯"""
     chunks = []
     current_parts = [prefix_text] if prefix_text else []
 
@@ -1662,8 +1474,122 @@ def build_split_embeds(
     return built
 
 
+def build_all_embeds(
+    buy_df,
+    watch_df,
+    early_df,
+    macro_header,
+    macro_risk,
+    trade_date,
+    funnel_stats,
+    prev_history,
+    intraday_meta,
+    perf_summary,
+    exit_alerts="",
+):
+    is_intraday = bool(intraday_meta.get('is_intraday_bar'))
+    macro_mult = float(macro_risk['mult'])
+    session_label = intraday_meta.get('session_label', '')
+
+    funnel_block = (
+        f"### 🔍 港股方案 C 多因子漏斗（HSI+HSCEI+HSTECH+11主題價值鏈）\n"
+        f"掃描 `{funnel_stats['universe_cnt']}` 檔 ➔ 入選 `{funnel_stats['trend_cnt']}` 檔 ➔ "
+        f"🎯主買 `{funnel_stats['buy_cnt']}`｜⚠️觀察 `{funnel_stats['watch_cnt']}`｜🌱潛伏 `{funnel_stats['early_cnt']}`"
+    )
+    if funnel_stats.get('earnings_demoted_cnt', 0) > 0:
+        funnel_block += (
+            f"\n-# 🚨 已過濾 {funnel_stats['earnings_demoted_cnt']} 檔 ≤{EARNINGS_DEMOTE_TRADING_DAYS} 交易日業績避雷股"
+        )
+    if funnel_stats.get('corr_skipped_cnt', 0) > 0:
+        funnel_block += (
+            f"\n-# 🔗 相關性/板塊去重略過 {funnel_stats['corr_skipped_cnt']} 檔：{funnel_stats['corr_skipped_preview']}"
+        )
+    if funnel_stats.get('hot_themes'):
+        funnel_block += f"\n-# 🔥 主線確認（龍頭進觀察區）：{'、'.join(funnel_stats['hot_themes'][:4])}"
+    if macro_mult < 1.0:
+        funnel_block += (
+            f"\n-# {macro_risk['emoji']} {macro_risk['label']}（{macro_risk['reason']}）："
+            f"下方單股建議倉位已自動乘以 `{macro_mult:g}x`"
+        )
+
+    buy_cards = build_stock_card_list(buy_df, prev_history, trade_date, list_style='buy', is_intraday=is_intraday)
+    watch_cards = build_stock_card_list(watch_df, prev_history, trade_date, list_style='watch', is_intraday=is_intraday)
+    early_cards = build_stock_card_list(early_df, prev_history, trade_date, list_style='early', is_intraday=is_intraday)
+
+    buy_sec_line = format_sector_distribution(buy_df)
+    buy_risk_line = compute_portfolio_risk_summary(buy_df)
+    watch_sec_line = format_sector_distribution(watch_df)
+    early_sec_line = format_sector_distribution(early_df)
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    sess_tag = f"[{session_label}] " if session_label else ""
+
+    if is_intraday:
+        title_1 = f"⚡ {sess_tag}[盤中 1/3] 港股強勢買入 Top {len(buy_df)}（方案C · RS 80+）"
+        title_2 = f"⚡ {sess_tag}[盤中 2/3] 港股強勢龍頭觀察 Top {len(watch_df)}（乖離 / 派發 / 業績避雷）"
+        title_3 = f"⚡ {sess_tag}[盤中 3/3] 港股早期轉勢／潛伏起漲 Top {len(early_df)}（RS {EARLY_RS_MIN}–{EARLY_RS_MAX}）"
+        color_1 = 1752220
+        footer_text = (
+            f"⚡盤中即時({intraday_meta['hkt_time']}) • 港股方案C(SEPA+高Sharpe+高息PEAD) • "
+            f"倉位{macro_mult:g}x • U型曲線{intraday_meta['vol_progress_pct']}%預估量"
+        )
+    else:
+        title_1 = f"🎯 {sess_tag}[1/3] 港股強勢買入 Top {len(buy_df)}（方案C · RS 80+）"
+        title_2 = f"⚠️ {sess_tag}[2/3] 港股強勢龍頭觀察 Top {len(watch_df)}（乖離 / 派發 / 業績避雷）"
+        title_3 = f"🌱 {sess_tag}[3/3] 港股早期轉勢／潛伏起漲 Top {len(early_df)}（RS {EARLY_RS_MIN}–{EARLY_RS_MAX}）"
+        color_1 = 3066993
+        footer_text = (
+            f"港股數據日：{trade_date} • 方案C(SEPA+高Sharpe殘差動能+股息基本面) • "
+            f"倉位{macro_mult:g}x • 混合止損({ATR_MULTIPLIER:g}xATR/結構)"
+        )
+
+    prefix_1_parts = [
+        macro_header,
+        "",
+        funnel_block,
+        "",
+        "### 🟢 優先買點排名（ATR標準化買區 · 相關性/板塊去重 · 基本面高息驗證）",
+    ]
+    if buy_risk_line:
+        prefix_1_parts.append(buy_risk_line)
+    if buy_sec_line:
+        prefix_1_parts.append(buy_sec_line)
+    prefix_1 = "\n".join(prefix_1_parts)
+
+    prefix_2 = (
+        f"-# 以下個股屬 RS 80+ 乖離超標（>+{BUY_ZONE_MAX_ATR:g}ATR）、ATR派發／出貨或 ≤{EARNINGS_DEMOTE_TRADING_DAYS} 交易日業績避雷"
+        + (f"\n{watch_sec_line}" if watch_sec_line else "")
+        + "\n"
+    )
+    prefix_3 = (
+        f"-# 不限 50/200MA：企穩轉平向上 EMA21（{BUY_ZONE_MIN_ATR:g} 至 +{EARLY_BUY_MAX_EXT_ATR:g} ATR）、"
+        f"近 1M 跑贏恒指 ≥+{EARLY_MIN_EXCESS_1M_PCT:g}% 且止跌無派發"
+        + (f"\n{early_sec_line}" if early_sec_line else "")
+        + "\n"
+    )
+
+    suffix_3_parts = [p for p in (exit_alerts, perf_summary) if p]
+    suffix_3 = "\n\n".join(suffix_3_parts)
+
+    embeds = []
+    embeds.extend(build_split_embeds("Embed 1/3 優先買入推薦", title_1, prefix_1, buy_cards, color_1))
+    embeds.extend(build_split_embeds("Embed 2/3 強勢龍頭觀察名單", title_2, prefix_2, watch_cards, 15844367))
+    embeds.extend(
+        build_split_embeds(
+            "Embed 3/3 早期轉勢潛伏名單",
+            title_3,
+            prefix_3,
+            early_cards,
+            10181046,
+            suffix_text=suffix_3,
+            footer={"text": footer_text},
+            timestamp=now_iso,
+        )
+    )
+    return embeds
+
+
 def get_discord_webhook_urls():
-    """讀取所有已設定的 Discord Webhook URL（支援 DISCORD_WEBHOOK_URL / _2 / _URLS 及逗號或換行分隔）。"""
     env_keys = sorted(
         (k for k in os.environ if k.startswith('DISCORD_WEBHOOK_URL')),
         key=lambda k: (k != 'DISCORD_WEBHOOK_URL', k == 'DISCORD_WEBHOOK_URLS', k),
@@ -1693,111 +1619,17 @@ def send_single_embed(webhook_url, embed, label):
             raise RuntimeError(f"❌ [{label}] 發送失敗，狀態碼：{resp.status_code}, 回應：{resp.text}")
 
 
-def build_discord_embeds(
-    buy_df, watch_df, early_df, macro_header, macro_risk, trade_date,
-    funnel_stats, prev_history, intraday_meta, perf_summary
-):
-    is_intraday = bool(intraday_meta.get('is_intraday_bar'))
-    macro_mult = float(macro_risk['mult'])
-
-    funnel_block = (
-        f"### 🔍 港股強勢個股漏斗統計（HSI+HSCEI+HSTECH+11主題）\n"
-        f"掃描 `{funnel_stats['universe_cnt']}` 檔 ➔ 入選 `{funnel_stats['trend_cnt']}` 檔 ➔ "
-        f"🎯主買 `{funnel_stats['buy_cnt']}`｜⚠️觀察 `{funnel_stats['watch_cnt']}`｜🌱潛伏 `{funnel_stats['early_cnt']}`"
-    )
-    if funnel_stats.get('earnings_demoted_cnt', 0) > 0:
-        funnel_block += (
-            f"\n-# 🚨 已將 {funnel_stats['earnings_demoted_cnt']} 檔 ≤{EARNINGS_DEMOTE_DAYS} 日業績股移至觀察榜避雷"
-        )
-    if macro_mult < 1.0:
-        funnel_block += (
-            f"\n-# {macro_risk['emoji']} {macro_risk['label']}（{macro_risk['reason']}）："
-            f"下方單股建議倉位已自動乘以 `{macro_mult:g}x`"
-        )
-
-    buy_cards = build_stock_card_list(buy_df, prev_history, trade_date, list_style='buy', is_intraday=is_intraday)
-    watch_cards = build_stock_card_list(watch_df, prev_history, trade_date, list_style='watch', is_intraday=is_intraday)
-    early_cards = build_stock_card_list(early_df, prev_history, trade_date, list_style='early', is_intraday=is_intraday)
-
-    buy_sec_line = format_sector_distribution(buy_df)
-    watch_sec_line = format_sector_distribution(watch_df)
-    early_sec_line = format_sector_distribution(early_df)
-
-    now_iso = datetime.now(timezone.utc).isoformat()
-
-    if is_intraday:
-        title_1 = f"⚡ [盤中 1/3] 港股強勢個股買入推薦 Top {len(buy_df)}（RS 80+）"
-        title_2 = f"⚡ [盤中 2/3] 港股強勢龍頭觀察名單 Top {len(watch_df)}（乖離偏高 / 派發 / 業績避雷）"
-        title_3 = f"⚡ [盤中 3/3] 港股早期轉勢／潛伏起漲 Top {len(early_df)}（RS {EARLY_RS_MIN}–{EARLY_RS_MAX} · 含低於 50MA）"
-        color_1 = 1752220   # 青藍色：盤中即時
-        footer_text = (
-            f"⚡盤中即時({intraday_meta['hkt_time']}) • 經典3M-12M RS(63日下行波幅) • "
-            f"倉位{macro_mult:g}x • 已扣除午休並按{intraday_meta['vol_progress_pct']}%進度換算預估量"
-        )
-    else:
-        title_1 = f"🎯 [1/3] 港股強勢個股買入推薦 Top {len(buy_df)}（RS 80+）"
-        title_2 = f"⚠️ [2/3] 港股強勢龍頭觀察名單 Top {len(watch_df)}（乖離偏高 / 派發 / 業績避雷）"
-        title_3 = f"🌱 [3/3] 港股早期轉勢／潛伏起漲 Top {len(early_df)}（RS {EARLY_RS_MIN}–{EARLY_RS_MAX} · 含低於 50MA）"
-        color_1 = 3066993   # 綠色：正式收市定稿
-        footer_text = (
-            f"港股數據日：{trade_date} • 經典3M-12M RS(63日下行波幅≥{RS_VOL_FLOOR_PCT:g}%) • "
-            f"倉位{macro_mult:g}x • 1%風險定倉({ATR_MULTIPLIER:g}xATR)"
-        )
-
-    prefix_1 = (
-        f"{macro_header}\n\n"
-        f"{funnel_block}\n\n"
-        f"### 🟢 優先買點排名（RS創高 / 板塊龍頭 / VCP共振）"
-        + (f"\n{buy_sec_line}" if buy_sec_line else "")
-    )
-    prefix_2 = (
-        f"-# 以下個股屬 RS 80+ 乖離偏高、近 3 日放量派發／下跌或 ≤{EARNINGS_DEMOTE_DAYS} 日業績避雷，建議等企穩先買"
-        + (f"\n{watch_sec_line}" if watch_sec_line else "")
-        + "\n"
-    )
-    prefix_3 = (
-        f"-# 不限 50/200MA：企穩 EMA21（-{abs(BUY_ZONE_MIN_EXT):g}% 至 +{EARLY_BUY_MAX_EXT:g}% 且 EMA21 轉平向上）、"
-        f"近 1M 跑贏恒指 ≥+{EARLY_MIN_EXCESS_1M_PCT:g}% 且止跌無派發嘅早期轉勢股"
-        + (f"\n{early_sec_line}" if early_sec_line else "")
-        + "\n"
-    )
-
-    embeds = []
-    embeds.extend(build_split_embeds("Embed 1/3 優先買入推薦", title_1, prefix_1, buy_cards, color_1))
-    embeds.extend(build_split_embeds("Embed 2/3 強勢龍頭觀察名單", title_2, prefix_2, watch_cards, 15844367))
-    embeds.extend(
-        build_split_embeds(
-            "Embed 3/3 早期轉勢潛伏名單",
-            title_3,
-            prefix_3,
-            early_cards,
-            10181046,
-            suffix_text=perf_summary,
-            footer={"text": footer_text},
-            timestamp=now_iso,
-        )
-    )
-    return embeds
-
-
-def send_to_discord(
-    buy_df, watch_df, early_df, macro_header, macro_risk, trade_date,
-    funnel_stats, prev_history, intraday_meta, perf_summary, dry_run=False
-):
-    embeds = build_discord_embeds(
-        buy_df, watch_df, early_df, macro_header, macro_risk, trade_date,
-        funnel_stats, prev_history, intraday_meta, perf_summary
-    )
-
+def send_to_discord(embeds, dry_run=False):
     if dry_run:
-        print("\n" + "=" * 60)
-        print("🧪 DRY-RUN 模式（不推送至 Discord，僅預覽生成的 Embed）")
-        print("=" * 60)
+        print("\n" + "=" * 72)
+        print("🧪 DRY-RUN 模式：以下為產出嘅港股 Discord Embed 預覽（未推送、未寫入歷史檔）")
+        print("=" * 72)
         for label, embed in embeds:
-            print(f"\n--- {label} | {embed['title']} (len={len(embed['description'])}) ---")
-            print(embed['description'])
-            if 'footer' in embed:
-                print(f"[Footer] {embed['footer']['text']}")
+            desc = embed.get('description', '')
+            print(f"\n--- {label} | Title: {embed.get('title')} (len={len(desc)}/4096) ---")
+            print(desc)
+            if embed.get('footer'):
+                print(f"[Footer] {embed['footer'].get('text')}")
         return
 
     webhook_urls = get_discord_webhook_urls()
@@ -1822,30 +1654,101 @@ def send_to_discord(
         raise RuntimeError(" | ".join(errors))
 
 
+def should_save_history(
+    session_label: str,
+    is_intraday_env: bool,
+    is_intraday_bar: bool,
+    dry_run: bool,
+    is_github_actions: bool = False,
+) -> bool:
+    """Strictly control when HK stock_history.json is updated (only official 收市定稿)."""
+    if dry_run or is_intraday_env or is_intraday_bar:
+        return False
+    clean_label = (session_label or "").strip()
+    if is_github_actions or clean_label:
+        return clean_label in OFFICIAL_HISTORY_SESSIONS
+    return True
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="HK-Stock-RS-Bot (Scheme C Institutional Quant Screener)")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=os.environ.get("DRY_RUN", "false").lower() == "true",
+        help="執行完整選股並列印 Discord 預覽，但不推送 Webhook、不寫入 stock_history.json",
+    )
+    parser.add_argument(
+        "--skip-fundamentals",
+        action="store_true",
+        default=os.environ.get("SKIP_FUNDAMENTALS", "false").lower() == "true",
+        help="略過候選股基本面與業績 API 抓取（僅供快速測試）",
+    )
+    return parser.parse_args()
+
+
 # ==========================================
-# 8. 主程式入口
+# 6. 主程式入口
 # ==========================================
 if __name__ == "__main__":
-    dry_run_mode = (
-        "--dry-run" in sys.argv
-        or os.environ.get("DRY_RUN", "false").lower() == "true"
-    )
+    args = parse_args()
+    session_label = os.environ.get("SESSION_LABEL", "").strip()
+    is_intraday_env = os.environ.get("IS_INTRADAY_RUN", "false").lower() == "true"
+    is_github_actions = os.environ.get("GITHUB_ACTIONS", "false").lower() == "true"
+
     prev_history = load_previous_history()
     (
-        buy_df, watch_df, early_df, macro_header, macro_risk, trade_date,
-        funnel_stats, intraday_meta, perf_summary, retention_cutoff_date
-    ) = run_stock_screener(prev_history=prev_history)
-    send_to_discord(
-        buy_df, watch_df, early_df, macro_header, macro_risk, trade_date,
-        funnel_stats, prev_history, intraday_meta, perf_summary, dry_run=dry_run_mode
+        buy_df,
+        watch_df,
+        early_df,
+        macro_header,
+        macro_risk,
+        trade_date,
+        funnel_stats,
+        intraday_meta,
+        perf_summary,
+        exit_alerts,
+        retention_cutoff_date,
+    ) = run_stock_screener(
+        prev_history=prev_history,
+        session_label=session_label,
+        skip_fundamentals=args.skip_fundamentals,
     )
 
-    is_intraday_env = os.environ.get('IS_INTRADAY_RUN', 'false').lower() == 'true'
-    if dry_run_mode:
-        print("🧪 DRY-RUN 模式：已略過寫入 stock_history.json。")
-    elif not is_intraday_env and not intraday_meta.get('is_intraday_bar'):
+    embeds = build_all_embeds(
+        buy_df,
+        watch_df,
+        early_df,
+        macro_header,
+        macro_risk,
+        trade_date,
+        funnel_stats,
+        prev_history,
+        intraday_meta,
+        perf_summary,
+        exit_alerts=exit_alerts,
+    )
+    send_to_discord(embeds, dry_run=args.dry_run)
+
+    if should_save_history(
+        session_label=session_label,
+        is_intraday_env=is_intraday_env,
+        is_intraday_bar=bool(intraday_meta.get('is_intraday_bar')),
+        dry_run=args.dry_run,
+        is_github_actions=is_github_actions,
+    ):
         save_current_history(
-            buy_df, watch_df, early_df, trade_date, retention_cutoff_date=retention_cutoff_date
+            buy_df,
+            watch_df,
+            early_df,
+            trade_date,
+            retention_cutoff_date=retention_cutoff_date,
+            macro_mult=float(macro_risk['mult']),
         )
+        print(f"💾 已寫入正式收市紀錄至 stock_history.json（日期：{trade_date}）")
     else:
-        print("⚡ 盤中模式：已略過寫入 stock_history.json，保留正式收市排名紀錄。")
+        reason = "DRY-RUN" if args.dry_run else (
+            "盤中模式" if (is_intraday_env or intraday_meta.get('is_intraday_bar'))
+            else f"非收市定稿時段 ({session_label or '未指定'})"
+        )
+        print(f"🛡️ {reason}：已略過寫入 stock_history.json，保護正式收市歷史紀錄。")

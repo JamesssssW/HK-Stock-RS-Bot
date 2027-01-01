@@ -56,6 +56,19 @@
         "rs": 98,
         "price": 277.0,
         "stop_price": 261.91
+      },
+      {
+        "date": "2026-12-31",
+        "rank": 2,
+        "bucket": "buy",
+        "rs": 98,
+        "price": 278.4,
+        "stop_price": 264.19,
+        "stop_pct": 5.1,
+        "setup_tag": "🎯VCP相對縮量",
+        "style_tag": "💎雙棲龍頭",
+        "sector_code": "PHARMA",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -119,11 +132,16 @@
       },
       {
         "date": "2026-12-31",
-        "rank": 9,
-        "bucket": "buy",
-        "rs": 98,
-        "price": 20.44,
-        "stop_price": 19.38
+        "rank": 1,
+        "bucket": "watch",
+        "rs": 99,
+        "price": 20.38,
+        "stop_price": 19.37,
+        "stop_pct": 4.95,
+        "setup_tag": "⚠️乖離偏高(+2.9ATR)",
+        "style_tag": "💎雙棲龍頭",
+        "sector_code": "IND",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -144,6 +162,19 @@
         "rs": 88,
         "price": 50.6,
         "stop_price": 48.49
+      },
+      {
+        "date": "2026-12-31",
+        "rank": 6,
+        "bucket": "buy",
+        "rs": 86,
+        "price": 50.65,
+        "stop_price": 48.55,
+        "stop_pct": 4.14,
+        "setup_tag": "💎VCP+EMA21共振",
+        "style_tag": "⚖️高Sharpe穩健",
+        "sector_code": "PROP",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -207,11 +238,16 @@
       },
       {
         "date": "2026-12-31",
-        "rank": 6,
+        "rank": 10,
         "bucket": "buy",
-        "rs": 99,
+        "rs": 98,
         "price": 33.7,
-        "stop_price": 32.15
+        "stop_price": 32.21,
+        "stop_pct": 4.42,
+        "setup_tag": "🎯VCP相對縮量",
+        "style_tag": "⚖️高Sharpe穩健",
+        "sector_code": "PROP",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -292,6 +328,19 @@
         "rs": 88,
         "price": 6.1,
         "stop_price": 5.81
+      },
+      {
+        "date": "2026-12-31",
+        "rank": 3,
+        "bucket": "watch",
+        "rs": 92,
+        "price": 6.17,
+        "stop_price": 5.89,
+        "stop_pct": 4.58,
+        "setup_tag": "⚠️乖離偏高(+2.6ATR)",
+        "style_tag": "💎雙棲龍頭",
+        "sector_code": "IND",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -383,11 +432,16 @@
       },
       {
         "date": "2026-12-31",
-        "rank": 7,
+        "rank": 3,
         "bucket": "buy",
-        "rs": 93,
-        "price": 105.1,
-        "stop_price": 101.59
+        "rs": 94,
+        "price": 104.6,
+        "stop_price": 101.19,
+        "stop_pct": 3.26,
+        "setup_tag": "🎯VCP相對縮量",
+        "style_tag": "⚖️高Sharpe穩健",
+        "sector_code": "CONS",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -416,14 +470,6 @@
         "rs": 95,
         "price": 13.36,
         "stop_price": 12.62
-      },
-      {
-        "date": "2026-12-31",
-        "rank": 8,
-        "bucket": "buy",
-        "rs": 93,
-        "price": 14.07,
-        "stop_price": 13.4
       }
     ]
   },
@@ -489,9 +535,14 @@
         "date": "2026-12-31",
         "rank": 1,
         "bucket": "buy",
-        "rs": 96,
-        "price": 10.74,
-        "stop_price": 10.31
+        "rs": 99,
+        "price": 10.7,
+        "stop_price": 10.29,
+        "stop_pct": 3.82,
+        "setup_tag": "🎯VCP相對縮量",
+        "style_tag": "💎雙棲龍頭",
+        "sector_code": "FIN",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -555,11 +606,16 @@
       },
       {
         "date": "2026-12-31",
-        "rank": 2,
+        "rank": 6,
         "bucket": "watch",
-        "rs": 99,
-        "price": 38.78,
-        "stop_price": 35.44
+        "rs": 97,
+        "price": 38.62,
+        "stop_price": 35.33,
+        "stop_pct": 8.53,
+        "setup_tag": "⚠️乖離偏高(+2.7ATR)",
+        "style_tag": "🔥SEPA強攻",
+        "sector_code": "PHARMA",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -620,14 +676,6 @@
         "rs": 74,
         "price": 45.84,
         "stop_price": 43.79
-      },
-      {
-        "date": "2026-12-31",
-        "rank": 1,
-        "bucket": "early",
-        "rs": 73,
-        "price": 46.14,
-        "stop_price": 44.11
       }
     ]
   },
@@ -723,11 +771,16 @@
       },
       {
         "date": "2026-12-31",
-        "rank": 7,
+        "rank": 9,
         "bucket": "early",
-        "rs": 77,
-        "price": 17.95,
-        "stop_price": 17.2
+        "rs": 75,
+        "price": 17.91,
+        "stop_price": 17.19,
+        "stop_pct": 4.0,
+        "setup_tag": "🌱動能抬頭(1M+5%)",
+        "style_tag": "⚖️高Sharpe穩健",
+        "sector_code": "PHARMA",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -772,14 +825,6 @@
         "rs": 74,
         "price": 41.04,
         "stop_price": 38.91
-      },
-      {
-        "date": "2026-12-31",
-        "rank": 5,
-        "bucket": "early",
-        "rs": 77,
-        "price": 41.28,
-        "stop_price": 39.14
       }
     ]
   },
@@ -843,11 +888,16 @@
       },
       {
         "date": "2026-12-31",
-        "rank": 4,
+        "rank": 6,
         "bucket": "early",
-        "rs": 73,
-        "price": 12.3,
-        "stop_price": 11.57
+        "rs": 62,
+        "price": 12.24,
+        "stop_price": 11.56,
+        "stop_pct": 5.57,
+        "setup_tag": "🌱動能抬頭(1M+12%)",
+        "style_tag": "🔥SEPA強攻",
+        "sector_code": "RES",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -1023,11 +1073,16 @@
       },
       {
         "date": "2026-12-31",
-        "rank": 1,
+        "rank": 2,
         "bucket": "watch",
-        "rs": 98,
-        "price": 19.46,
-        "stop_price": 18.61
+        "rs": 95,
+        "price": 19.38,
+        "stop_price": 18.59,
+        "stop_pct": 4.08,
+        "setup_tag": "⚠️乖離偏高(+3.6ATR)",
+        "style_tag": "⚖️高Sharpe穩健",
+        "sector_code": "IND",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -1056,6 +1111,19 @@
         "rs": 88,
         "price": 4.67,
         "stop_price": 4.42
+      },
+      {
+        "date": "2026-12-31",
+        "rank": 4,
+        "bucket": "buy",
+        "rs": 95,
+        "price": 4.76,
+        "stop_price": 4.53,
+        "stop_pct": 4.73,
+        "setup_tag": "🎯VCP相對縮量",
+        "style_tag": "⚖️高Sharpe穩健",
+        "sector_code": "CONS",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -1108,14 +1176,6 @@
         "rs": 95,
         "price": 7.12,
         "stop_price": 6.77
-      },
-      {
-        "date": "2026-12-31",
-        "rank": 3,
-        "bucket": "buy",
-        "rs": 95,
-        "price": 7.2,
-        "stop_price": 6.84
       }
     ]
   },
@@ -1160,14 +1220,6 @@
         "rs": 81,
         "price": 52.55,
         "stop_price": 48.0
-      },
-      {
-        "date": "2026-12-31",
-        "rank": 4,
-        "bucket": "watch",
-        "rs": 83,
-        "price": 54.65,
-        "stop_price": 50.07
       }
     ]
   },
@@ -1224,6 +1276,19 @@
         "rs": 78,
         "price": 11.58,
         "stop_price": 10.95
+      },
+      {
+        "date": "2026-12-31",
+        "rank": 2,
+        "bucket": "early",
+        "rs": 78,
+        "price": 12.02,
+        "stop_price": 11.43,
+        "stop_pct": 4.9,
+        "setup_tag": "🌱動能抬頭(1M+9%)",
+        "style_tag": "🔥SEPA強攻",
+        "sector_code": "CONS",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -1275,11 +1340,16 @@
       },
       {
         "date": "2026-12-31",
-        "rank": 6,
+        "rank": 8,
         "bucket": "early",
-        "rs": 61,
-        "price": 9.68,
-        "stop_price": 8.97
+        "rs": 56,
+        "price": 9.65,
+        "stop_price": 8.98,
+        "stop_pct": 6.96,
+        "setup_tag": "🌱動能抬頭(1M+13%)",
+        "style_tag": "🔥SEPA強攻",
+        "sector_code": "AUTO",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -1324,6 +1394,19 @@
         "rs": 93,
         "price": 198.0,
         "stop_price": 182.7
+      },
+      {
+        "date": "2026-12-31",
+        "rank": 7,
+        "bucket": "buy",
+        "rs": 83,
+        "price": 209.0,
+        "stop_price": 194.22,
+        "stop_pct": 7.07,
+        "setup_tag": "🎯VCP相對縮量",
+        "style_tag": "🔥SEPA強攻",
+        "sector_code": "PHARMA",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -1360,14 +1443,6 @@
         "rs": 92,
         "price": 8.12,
         "stop_price": 7.8
-      },
-      {
-        "date": "2026-12-31",
-        "rank": 2,
-        "bucket": "buy",
-        "rs": 93,
-        "price": 8.17,
-        "stop_price": 7.85
       }
     ]
   },
@@ -1380,6 +1455,19 @@
         "rs": 89,
         "price": 71.4,
         "stop_price": 68.42
+      },
+      {
+        "date": "2026-12-31",
+        "rank": 9,
+        "bucket": "buy",
+        "rs": 91,
+        "price": 71.3,
+        "stop_price": 68.79,
+        "stop_pct": 3.52,
+        "setup_tag": "💎VCP+EMA21共振",
+        "style_tag": "⚖️高Sharpe穩健",
+        "sector_code": "ENERGY",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -1408,14 +1496,6 @@
         "rs": 92,
         "price": 17.7,
         "stop_price": 16.41
-      },
-      {
-        "date": "2026-12-31",
-        "rank": 3,
-        "bucket": "watch",
-        "rs": 92,
-        "price": 17.85,
-        "stop_price": 16.6
       }
     ]
   },
@@ -1439,11 +1519,16 @@
       },
       {
         "date": "2026-12-31",
-        "rank": 9,
+        "rank": 7,
         "bucket": "early",
-        "rs": 63,
-        "price": 3.64,
-        "stop_price": 3.38
+        "rs": 74,
+        "price": 3.62,
+        "stop_price": 3.38,
+        "stop_pct": 6.77,
+        "setup_tag": "🌱動能抬頭(1M+18%)",
+        "style_tag": "🔥SEPA強攻",
+        "sector_code": "PHARMA",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -1484,14 +1569,6 @@
         "rs": 93,
         "price": 6.17,
         "stop_price": 5.91
-      },
-      {
-        "date": "2026-12-31",
-        "rank": 5,
-        "bucket": "buy",
-        "rs": 94,
-        "price": 6.16,
-        "stop_price": 5.91
       }
     ]
   },
@@ -1520,14 +1597,6 @@
         "rs": 95,
         "price": 8.9,
         "stop_price": 8.49
-      },
-      {
-        "date": "2026-12-31",
-        "rank": 4,
-        "bucket": "buy",
-        "rs": 95,
-        "price": 9.02,
-        "stop_price": 8.59
       }
     ]
   },
@@ -1556,14 +1625,6 @@
         "rs": 76,
         "price": 6.15,
         "stop_price": 5.75
-      },
-      {
-        "date": "2026-12-31",
-        "rank": 10,
-        "bucket": "early",
-        "rs": 76,
-        "price": 6.24,
-        "stop_price": 5.85
       }
     ]
   },
@@ -1620,6 +1681,19 @@
         "rs": 79,
         "price": 6.38,
         "stop_price": 6.06
+      },
+      {
+        "date": "2026-12-31",
+        "rank": 5,
+        "bucket": "early",
+        "rs": 68,
+        "price": 6.47,
+        "stop_price": 6.16,
+        "stop_pct": 4.84,
+        "setup_tag": "🌱動能抬頭(1M+8%)",
+        "style_tag": "🔥SEPA強攻",
+        "sector_code": "ENERGY",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -1632,14 +1706,6 @@
         "rs": 79,
         "price": 4.68,
         "stop_price": 4.52
-      },
-      {
-        "date": "2026-12-31",
-        "rank": 3,
-        "bucket": "early",
-        "rs": 79,
-        "price": 4.76,
-        "stop_price": 4.59
       }
     ]
   },
@@ -1667,11 +1733,16 @@
       },
       {
         "date": "2026-12-31",
-        "rank": 2,
+        "rank": 1,
         "bucket": "early",
-        "rs": 68,
-        "price": 43.06,
-        "stop_price": 41.03
+        "rs": 65,
+        "price": 42.9,
+        "stop_price": 40.94,
+        "stop_pct": 4.56,
+        "setup_tag": "🌱動能抬頭(1M+8%)",
+        "style_tag": "🔥SEPA強攻",
+        "sector_code": "RES",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -1687,11 +1758,16 @@
       },
       {
         "date": "2026-12-31",
-        "rank": 8,
+        "rank": 4,
         "bucket": "early",
-        "rs": 79,
-        "price": 10.07,
-        "stop_price": 9.59
+        "rs": 70,
+        "price": 10.05,
+        "stop_price": 9.59,
+        "stop_pct": 4.56,
+        "setup_tag": "🌱動能抬頭(1M+5%)",
+        "style_tag": "🔥SEPA強攻",
+        "sector_code": "ENERGY",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -1704,6 +1780,70 @@
         "rs": 63,
         "price": 55.75,
         "stop_price": 52.87
+      },
+      {
+        "date": "2026-12-31",
+        "rank": 10,
+        "bucket": "early",
+        "rs": 69,
+        "price": 55.6,
+        "stop_price": 52.91,
+        "stop_pct": 4.84,
+        "setup_tag": "🌱動能抬頭(1M+7%)",
+        "style_tag": "🔥SEPA強攻",
+        "sector_code": "AUTO",
+        "macro_mult": 0.25
+      }
+    ]
+  },
+  "1658.HK": {
+    "records": [
+      {
+        "date": "2026-12-31",
+        "rank": 5,
+        "bucket": "buy",
+        "rs": 89,
+        "price": 5.66,
+        "stop_price": 5.41,
+        "stop_pct": 4.37,
+        "setup_tag": "🎯VCP相對縮量",
+        "style_tag": "⚖️高Sharpe穩健",
+        "sector_code": "FIN",
+        "macro_mult": 0.25
+      }
+    ]
+  },
+  "2328.HK": {
+    "records": [
+      {
+        "date": "2026-12-31",
+        "rank": 8,
+        "bucket": "buy",
+        "rs": 85,
+        "price": 17.78,
+        "stop_price": 17.07,
+        "stop_pct": 4.01,
+        "setup_tag": "✅健康趨勢區",
+        "style_tag": "🔥SEPA強攻",
+        "sector_code": "FIN",
+        "macro_mult": 0.25
+      }
+    ]
+  },
+  "0267.HK": {
+    "records": [
+      {
+        "date": "2026-12-31",
+        "rank": 4,
+        "bucket": "watch",
+        "rs": 91,
+        "price": 13.76,
+        "stop_price": 13.25,
+        "stop_pct": 3.73,
+        "setup_tag": "⚠️乖離偏高(+3.2ATR)",
+        "style_tag": "⚖️高Sharpe穩健",
+        "sector_code": "IND",
+        "macro_mult": 0.25
       }
     ]
   },
@@ -1711,11 +1851,50 @@
     "records": [
       {
         "date": "2026-12-31",
-        "rank": 10,
-        "bucket": "buy",
-        "rs": 87,
-        "price": 55.55,
-        "stop_price": 53.6
+        "rank": 5,
+        "bucket": "watch",
+        "rs": 93,
+        "price": 55.25,
+        "stop_price": 53.38,
+        "stop_pct": 3.38,
+        "setup_tag": "⚠️乖離偏高(+2.9ATR)",
+        "style_tag": "⚖️高Sharpe穩健",
+        "sector_code": "FIN",
+        "macro_mult": 0.25
+      }
+    ]
+  },
+  "1308.HK": {
+    "records": [
+      {
+        "date": "2026-12-31",
+        "rank": 7,
+        "bucket": "watch",
+        "rs": 96,
+        "price": 46.92,
+        "stop_price": 44.39,
+        "stop_pct": 5.38,
+        "setup_tag": "⚠️乖離偏高(+2.6ATR)",
+        "style_tag": "⚖️高Sharpe穩健",
+        "sector_code": "IND",
+        "macro_mult": 0.25
+      }
+    ]
+  },
+  "1318.HK": {
+    "records": [
+      {
+        "date": "2026-12-31",
+        "rank": 3,
+        "bucket": "early",
+        "rs": 70,
+        "price": 53.75,
+        "stop_price": 51.0,
+        "stop_pct": 5.11,
+        "setup_tag": "🌱回踩轉強(1M+14%)",
+        "style_tag": "🔥SEPA強攻",
+        "sector_code": "CONS",
+        "macro_mult": 0.25
       }
     ]
   }
